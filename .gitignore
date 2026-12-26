@@ -1,0 +1,5 @@
+.blood-cache/
+target/
+*.o
+*.out
+.DS_Store
