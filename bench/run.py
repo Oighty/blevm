@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Reproducible 3-way EVM benchmark & parity harness (blevm vs alloy-rs/evm2 vs bluealloy/revm)."""
+"""Reproducible 3-way EVM benchmark & parity harness (blevm vs alloy-rs/evm2 vs bluealloy/revm).
+
+Wall times pool individual execution samples. Process CPU times are round
+means over the same calls, corrected for the median empty clock interval.
+"""
 
 import argparse
 import json
@@ -9,6 +13,7 @@ import statistics
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,20 +60,38 @@ def get_meta(blevm_bin: str) -> dict:
     }
 
 
-def summarize(samples: list[int], gas: int) -> dict:
-    s = sorted(samples)
+@dataclass
+class Samples:
+    wall_ns: list[int] = field(default_factory=list)
+    cpu_ns_raw: list[int] = field(default_factory=list)
+    cpu_overhead_ns: list[int] = field(default_factory=list)
+    cpu_ns_total: list[int] = field(default_factory=list)
+    cpu_ns_per_iter: list[int] = field(default_factory=list)
+
+
+def summarize(samples: Samples, gas: int) -> dict:
+    s = sorted(samples.wall_ns)
     n = len(s)
     med = int(statistics.median(s))
     q1 = s[n // 4]
     q3 = s[(3 * n) // 4]
-    mgas_s = (gas / (med / 1e9)) / 1e6 if med > 0 else 0.0
+    cpu = samples.cpu_ns_per_iter
+    cpu_med = statistics.median(cpu)
     return {
         "n": n,
         "median_ns": med,
         "min_ns": s[0],
         "max_ns": s[-1],
         "iqr_ns": q3 - q1,
-        "mgas_per_sec": round(mgas_s, 2),
+        "mgas_per_sec": round(gas * 1000 / med, 2) if med > 0 else 0.0,
+        "cpu_ns_raw_by_round": samples.cpu_ns_raw,
+        "cpu_overhead_ns_by_round": samples.cpu_overhead_ns,
+        "cpu_ns_total_by_round": samples.cpu_ns_total,
+        "cpu_ns_per_iter_by_round": cpu,
+        "cpu_median_ns": cpu_med,
+        "cpu_min_ns": min(cpu),
+        "cpu_max_ns": max(cpu),
+        "compute_mgas_per_sec": round(gas * 1000 / cpu_med, 2),
     }
 
 
@@ -78,6 +101,26 @@ def fmt_time(ns: int) -> str:
     if ns >= 1_000:
         return f"{ns / 1e3:.2f} us"
     return f"{ns} ns"
+
+
+def print_comparison(results: dict) -> None:
+    print("Median time per iteration. Ratios divide blevm time by each Rust engine's time.")
+    for title, time_key, rate_key in (
+        ("Wall time (pooled samples) and wall Mgas/s", "median_ns", "mgas_per_sec"),
+        ("Process CPU time (round means) and compute Mgas/s", "cpu_median_ns", "compute_mgas_per_sec"),
+    ):
+        print(f"\n{title}\n")
+        print("| Benchmark | Exec Gas | blevm µs | evm2 µs | revm µs | blevm / evm2 | blevm / revm |"
+              " blevm Mgas/s | evm2 Mgas/s | revm Mgas/s | blevm allocs / copies | Parity |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+        for name, row in results.items():
+            b, e, r = (row["engines"][eng] for eng in ("blevm", "evm2", "revm"))
+            times = " | ".join(f"{st[time_key] / 1000:.2f}" for st in (b, e, r))
+            rates = " | ".join(f"{st[rate_key]:.2f}" for st in (b, e, r))
+            perf = row["blevm_perf"]
+            print(f"| `{name}` | {row['execution_gas_used']:,} | {times} |"
+                  f" {b[time_key]/e[time_key]:.2f}x | {b[time_key]/r[time_key]:.2f}x | {rates} |"
+                  f" {perf['heap_allocs_per_iter']} / {perf['buffer_copies_per_iter']} | PASS |")
 
 
 def main() -> int:
@@ -100,7 +143,7 @@ def main() -> int:
         ap.error("select at least one case and one round")
     baseline = json.loads(Path(args.compare).read_text())["results"] if args.compare else None
 
-    collected: dict[str, dict[str, list[int]]] = {}
+    collected = {name: {eng: Samples() for eng in engines} for name in expected}
     parity_ref: dict[str, dict] = {}
     perf_counters: dict[str, dict] = {}
 
@@ -120,7 +163,22 @@ def main() -> int:
                 if row["engine"] != eng or len(row["samples_ns"]) != expected[name]:
                     print(f"INVALID SAMPLES on {name} ({eng})", file=sys.stderr)
                     return 1
-                collected.setdefault(name, {}).setdefault(eng, []).extend(row["samples_ns"])
+                raw_cpu = row.get("cpu_ns_raw")
+                overhead = row.get("cpu_overhead_ns")
+                total = row.get("cpu_ns_total")
+                per_iter = row.get("cpu_ns_per_iter")
+                if (row["iters"] != expected[name] or expected[name] <= 0
+                        or not all(type(x) is int and x > 0 for x in (raw_cpu, overhead, total, per_iter))
+                        or raw_cpu - overhead * expected[name] != total
+                        or total // expected[name] != per_iter):
+                    print(f"INVALID CPU TIME on {name} ({eng}) in round {r + 1}", file=sys.stderr)
+                    return 1
+                samples = collected[name][eng]
+                samples.wall_ns.extend(row["samples_ns"])
+                samples.cpu_ns_raw.append(raw_cpu)
+                samples.cpu_overhead_ns.append(overhead)
+                samples.cpu_ns_total.append(total)
+                samples.cpu_ns_per_iter.append(per_iter)
                 if eng == "blevm":
                     perf_counters[name] = {
                         "heap_allocs_per_iter": row.get("heap_allocs_per_iter", 0),
@@ -174,24 +232,19 @@ def main() -> int:
             r1 = row["engines"]["revm"]["median_ns"]
             sp = b0 / b1 if b1 > 0 else 0.0
             print(f"| `{name}` | {row['execution_gas_used']:,} | {fmt_time(b0)} | {fmt_time(b1)} | **{sp:.2f}x** | {fmt_time(e1)} | {fmt_time(r1)} | {b1/e1:.2f}x | {b1/r1:.2f}x | PASS |")
-    elif not args.blevm_only:
-        print("| Benchmark | Exec Gas | blevm (median) | evm2 (median) | revm (median) | blevm / evm2 | blevm / revm | allocs | copies | Parity |")
-        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
-        for name, row in results.items():
-            b = row["engines"]["blevm"]["median_ns"]
-            e = row["engines"]["evm2"]["median_ns"]
-            r = row["engines"]["revm"]["median_ns"]
-            al = row["blevm_perf"].get("heap_allocs_per_iter", 0)
-            cp = row["blevm_perf"].get("buffer_copies_per_iter", 0)
-            print(f"| `{name}` | {row['execution_gas_used']:,} | {fmt_time(b)} | {fmt_time(e)} | {fmt_time(r)} | {b/e:.2f}x | {b/r:.2f}x | {al} | {cp} | PASS |")
+        print()
+    if not args.blevm_only:
+        print_comparison(results)
     else:
-        print("| Benchmark | Exec Gas | blevm (median) | min | max | Mgas/s | allocs | copies |")
-        print("|---|---:|---:|---:|---:|---:|---:|---:|")
+        print("| Benchmark | Exec Gas | Wall µs | Wall min | Wall max | Wall Mgas/s | CPU µs | Compute Mgas/s | allocs | copies |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for name, row in results.items():
             st = row["engines"]["blevm"]
             al = row["blevm_perf"].get("heap_allocs_per_iter", 0)
             cp = row["blevm_perf"].get("buffer_copies_per_iter", 0)
-            print(f"| `{name}` | {row['execution_gas_used']:,} | {fmt_time(st['median_ns'])} | {fmt_time(st['min_ns'])} | {fmt_time(st['max_ns'])} | {st['mgas_per_sec']:.2f} | {al} | {cp} |")
+            print(f"| `{name}` | {row['execution_gas_used']:,} | {st['median_ns']/1000:.2f} |"
+                  f" {fmt_time(st['min_ns'])} | {fmt_time(st['max_ns'])} | {st['mgas_per_sec']:.2f} |"
+                  f" {st['cpu_median_ns']/1000:.2f} | {st['compute_mgas_per_sec']:.2f} | {al} | {cp} |")
     return 0
 
 

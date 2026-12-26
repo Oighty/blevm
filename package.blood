@@ -2,5 +2,6 @@ Package {
     name: "blevm"
     entry: "blevm.main"
     src: "src"
+    ffi: Ffi { symbols: ["clock_gettime"] }
     deps: [Dep { name: "uint" }, Dep { name: "verify" }]
 }

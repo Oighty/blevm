@@ -49,7 +49,6 @@ pub fn Stack.pop(mut s: Stack) -> uint.U256 fails { Fault } {
 }
 
 @inline(always)
-@overflow(wrap)
 pub fn Stack.shuffle(mut s: Stack, op: u8) fails { Fault } requires op >= 0x80 && op <= 0x9f {
     let h = s.items.len()
     if op < 0x90 {
@@ -60,9 +59,8 @@ pub fn Stack.shuffle(mut s: Stack, op: u8) fails { Fault } requires op >= 0x80 &
     } else {
         let n = (op & 15).to_u64() + 2
         let i = next_height(h, n, 0)?
-        let x = s.items[i]
-        s.items[i] = s.items[h - 1]
-        s.items[h - 1] = x
+        let items = s.items.slice_mut(0, h)
+        items.swap(i, h - 1)
     }
 }
 
@@ -113,10 +111,31 @@ priv fn frame(move msg: Message, gas: u64, move code: Vec<u8>, move input: Vec<u
 }
 
 @inline(never)
-@overflow(wrap)
 priv fn jump_map(code: [u8]) -> Vec<u64> {
     let jumps = Vec.filled<u64>((code.len() + 63) / 64, 0)
     let pc: u64 = 0
+    // Only PUSH1..32 and JUMPDEST can change the map. Scan 32 candidates
+    // at once, discarding any that are part of an earlier PUSH immediate.
+    while pc + 32 <= code.len() {
+        let block = std.simd.u8x32.load(code, pc)
+        let pushes = std.simd.u8x32.in_range(block, 0x60, 0x7f)
+        let pending = (pushes | (block == 0x5b)).bitmask().to_u64()
+        let start = pc
+        while pending != 0 {
+            pc = start + pending.trailing_zeros()
+            let op = code[pc]
+            if op == 0x5b {
+                jumps[pc / 64] |= 1u64 << (pc % 64)
+                pending &= pending - 1
+            } else {
+                pc += op.to_u64() - 0x5f
+                // pc is the last data byte, at most 31 + 32 bytes from start.
+                // Clear its bit and everything below it, even across the block end.
+                pending &= (std.u64.MAX - 1) << (pc - start)
+            }
+        }
+        pc = std.num.max(start + 32, pc + 1)
+    }
     while pc < code.len() {
         let op = code[pc]
         if op == 0x5b { jumps[pc / 64] |= 1u64 << (pc % 64) }

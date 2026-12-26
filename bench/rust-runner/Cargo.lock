@@ -812,6 +812,7 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "evm2",
+ "libc",
  "revm",
  "serde",
  "serde_json",

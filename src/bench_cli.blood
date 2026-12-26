@@ -1,5 +1,33 @@
 namespace blevm
 
+// HostTelemetry.sample() also reads host and cgroup statistics on Linux.
+// Only read the process clock here to keep that work out of short cases.
+priv extern service BenchClock {
+    fn clock_gettime(clock: i32, mut ts: std.os.Timespec) -> i32 fails { std.os.Errno } = "clock_gettime";
+}
+
+priv fn process_cpu_ns() -> u64 needs { BenchClock } fails { std.os.Errno } {
+    let ts = std.os.Timespec { sec: 0, nsec: 0 }
+    let _ = BenchClock.clock_gettime(2, mut ts)? // Linux CLOCK_PROCESS_CPUTIME_ID
+    ts.sec.to_u64() * 1_000_000_000 + ts.nsec.to_u64()
+}
+
+// Calibrate the empty interval with both wall reads inside the CPU reads.
+// Only the part of the CPU clock calls between their timestamps contributes.
+priv fn cpu_overhead_ns() -> u64 needs { BenchClock } fails { std.os.Errno } {
+    let costs = Vec.with_capacity<u64>(1001)
+    while costs.len() < 1001 {
+        let start = process_cpu_ns()?
+        let t0 = std.perf.now_ns()
+        let t1 = std.perf.now_ns()
+        let end = process_cpu_ns()?
+        let _ = (t1 - t0).black_box()
+        costs.push(end - start)
+    }
+    costs.sort()
+    costs[costs.len() / 2]
+}
+
 @derive(std.Json)
 priv struct BenchEnvSpec {
     coinbase: str
@@ -50,6 +78,10 @@ priv struct BenchResultOut {
     median_ns: u64
     min_ns: u64
     max_ns: u64
+    cpu_ns_raw: u64
+    cpu_overhead_ns: u64
+    cpu_ns_total: u64
+    cpu_ns_per_iter: u64
     heap_allocs_per_iter: u64
     buffer_copies_per_iter: u64
     samples_ns: Vec<u64>
@@ -97,7 +129,7 @@ priv fn exit_label(exit: Exit) -> str {
     }
 }
 
-priv fn run_case(spec: BenchCaseSpec, iters_override: Option<u64>) -> BenchResultOut needs { Tracer } fails { std.Malformed } {
+priv fn run_case(spec: BenchCaseSpec, iters_override: Option<u64>) -> BenchResultOut needs { Tracer, BenchClock } fails { std.Malformed, std.os.Errno } {
     let db = journal.World {}
     for acc in spec.pre {
         let addr = address(parse_hex_u256(acc.address)?)
@@ -153,16 +185,21 @@ priv fn run_case(spec: BenchCaseSpec, iters_override: Option<u64>) -> BenchResul
     let total_copies: u64 = 0
 
     let it: u64 = 0
+    let overhead = cpu_overhead_ns()?
+    let cpu_ns_raw: u64 = 0
     while it < iters {
         let call_input = input.clone()
         let a0 = std.perf.heap_allocs()
         let c0 = std.perf.buffer_copies()
+        let cpu_start = process_cpu_ns()?
         let t0 = std.perf.now_ns()
         let r = provide { InMemory(db) } { execute(env, msg, frame_gas, move call_input) }
         let t1 = std.perf.now_ns()
+        let cpu_end = process_cpu_ns()?
         let a1 = std.perf.heap_allocs()
         let c1 = std.perf.buffer_copies()
         let _ = r.gas_left.black_box()
+        cpu_ns_raw += cpu_end - cpu_start
         samples.push(t1 - t0)
         total_allocs += a1 - a0
         total_copies += c1 - c0
@@ -171,6 +208,8 @@ priv fn run_case(spec: BenchCaseSpec, iters_override: Option<u64>) -> BenchResul
         last_output = r.output
         it += 1
     }
+    let correction = overhead * iters
+    let cpu_ns_total = if cpu_ns_raw > correction { cpu_ns_raw - correction } else { 0 }
 
     let sorted = samples.clone()
     sorted.sort()
@@ -193,13 +232,17 @@ priv fn run_case(spec: BenchCaseSpec, iters_override: Option<u64>) -> BenchResul
         median_ns,
         min_ns,
         max_ns,
+        cpu_ns_raw,
+        cpu_overhead_ns: overhead,
+        cpu_ns_total,
+        cpu_ns_per_iter: cpu_ns_total / iters,
         heap_allocs_per_iter: total_allocs / iters,
         buffer_copies_per_iter: total_copies / iters,
         samples_ns: samples,
     }
 }
 
-priv fn run_bench_cli(args: Vec<str>) -> u8 needs { Tracer, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run_bench_cli(args: Vec<str>) -> u8 needs { Tracer, BenchClock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() < 2 {
         std.sys.Stdio.eprintln("Usage: blevm --bench <cases.json> [case_name|all] [iters]")
         return 2
@@ -227,10 +270,16 @@ priv fn run_bench_cli(args: Vec<str>) -> u8 needs { Tracer, std.sys.Fs, std.sys.
     for spec in manifest.cases {
         if filter is .Some(want) && spec.name != want { continue }
         let cname = spec.name
-        let out = run_case(spec, iters_override) catch { err => {
-            std.sys.Stdio.eprintln("bad fixture $cname: $err")
-            return 2
-        } }
+        let out = run_case(spec, iters_override) catch {
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("bad fixture $cname at $at")
+                return 2
+            },
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("process CPU clock failed for $cname (errno $code)")
+                return 2
+            },
+        }
         results.push(move out)
     }
     let encoded = std.json.encode(results)

@@ -147,3 +147,18 @@ test "operand faults leave the same diagnostic stack as sequential pops" {
     let memory_fault = run_code([0x60, 42, 0x5f, 0x52], 8)
     assert memory_fault.exit == .Exception(.OutOfGas) && memory_fault.stack == [word(42)]
 }
+
+test "PUSH data never marks a destination or starts another PUSH in any scan lane" {
+    for lane in 0..32 {
+        for width in 1..=32 {
+            let code = Vec.filled<u8>(96, 0)
+            code[lane] = 0x5f + width.to_u8()
+            for i in 1..=width { code[lane + i] = if i == width { 0x7f } else { 0x5b } }
+            let dest = lane + width + 1
+            code[dest] = 0x5b
+            let bits = jump_map(code)
+            assert bits[dest / 64] == 1u64 << (dest % 64)
+            assert bits[1 - dest / 64] == 0
+        }
+    }
+}

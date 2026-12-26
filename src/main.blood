@@ -96,7 +96,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, Silent } {
         let args = std.os.args()
         if !args.is_empty() {
-            if args[0] == "--bench" { return run_bench_cli(args)? }
+            if args[0] == "--bench" { return provide { BenchClock } { run_bench_cli(args)? } }
             return run_hex(args)?
         }
         std.sys.Stdio.write_out("blevm  /  Cancun bytecode in Blood\n\n")?

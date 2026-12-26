@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Compare local Blood builds with alternating order and a fixed per-case workload."""
+"""Compare local Blood builds with alternating order and a fixed per-case workload.
+
+Whole-child CPU includes startup, fixture parsing and JSON output. The in-process
+CPU field uses the runner's corrected execution times when available.
+"""
 
 import argparse
 import json
@@ -33,7 +37,7 @@ def measure(binary, case, count, reference):
     for field in ("exit", "execution_gas_used", "return_hex"):
         if row[field] != reference[field]:
             raise SystemExit(f"{binary} disagrees with baseline on {case} {field}")
-    return row["samples_ns"], round(seconds * 1e9 / count)
+    return row["samples_ns"], round(seconds * 1e9 / count), row.get("cpu_ns_per_iter")
 
 
 def main():
@@ -44,19 +48,23 @@ def main():
     if args.rounds < 1:
         parser.error("select at least one round")
     binaries = [path.resolve() for path in args.binaries]
-    baseline = json.loads((BENCH / "results/baseline.json").read_text())["results"]
-    samples = {(case, binary): ([], []) for case in ITERATIONS for binary in binaries}
+    baseline = json.loads((BENCH / "results/current.json").read_text())["results"]
+    samples = {(case, binary): ([], [], []) for case in ITERATIONS for binary in binaries}
     for r in range(args.rounds):
         first = r % len(binaries)
         for case, count in ITERATIONS.items():
             for binary in binaries[first:] + binaries[:first]:
-                wall, cpu = measure(binary, case, count, baseline[case])
-                times, costs = samples[case, binary]
+                wall, child_cpu, loop_cpu = measure(binary, case, count, baseline[case])
+                times, child_costs, loop_costs = samples[case, binary]
                 times.extend(wall)
-                costs.append(cpu)
-    print("case\tbuild\twall_ns\tprocess_cpu_ns_per_iteration")
-    for (case, binary), (times, costs) in samples.items():
-        print(case, binary, int(statistics.median(times)), int(statistics.median(costs)), sep="\t")
+                child_costs.append(child_cpu)
+                if loop_cpu is not None:
+                    loop_costs.append(loop_cpu)
+    print("case\tbuild\twall_ns\twhole_child_cpu_ns_per_iter\tcpu_ns_per_iter\tcpu_ns_per_iter_by_round")
+    for (case, binary), (times, child_costs, loop_costs) in samples.items():
+        loop_median = int(statistics.median(loop_costs)) if loop_costs else "n/a"
+        print(case, binary, int(statistics.median(times)), int(statistics.median(child_costs)),
+              loop_median, ",".join(map(str, loop_costs)), sep="\t")
 
 
 if __name__ == "__main__":

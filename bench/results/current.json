@@ -1,0 +1,1078 @@
+{
+  "meta": {
+    "timestamp_utc": "2026-12-26T13:36:02Z",
+    "os": "Linux-6.12.115+-x86_64-with-glibc2.41",
+    "cpu": "Intel(R) Xeon(R) Processor",
+    "cores": 8,
+    "load_avg_start": [
+      38.28,
+      38.42,
+      39.29
+    ],
+    "blood_version": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+    "rustc_version": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "blevm_commit": "deee5d8eb391",
+    "blevm_bin": "/tmp/blevm-pr3",
+    "evm2_commit": "268fe876f6b9",
+    "revm_commit": "61eb0f231227"
+  },
+  "rounds": 5,
+  "results": {
+    "fibonacci-calldata": {
+      "exit": "Success",
+      "execution_gas_used": 63051,
+      "return_hex": "0xa96faceaa3284f2b2549f1ca6ebf4d77d85b9b419aabe59f7e0118524e9560ed",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 11,
+        "buffer_copies_per_iter": 1
+      },
+      "engines": {
+        "blevm": {
+          "n": 1000,
+          "median_ns": 44746,
+          "min_ns": 43857,
+          "max_ns": 6372504,
+          "iqr_ns": 1154,
+          "mgas_per_sec": 1409.09,
+          "cpu_ns_raw_by_round": [
+            9044456,
+            9020380,
+            14504322,
+            9004291,
+            9098490
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            276,
+            316,
+            269,
+            269
+          ],
+          "cpu_ns_total_by_round": [
+            8990256,
+            8965180,
+            14441122,
+            8950491,
+            9044690
+          ],
+          "cpu_ns_per_iter_by_round": [
+            44951,
+            44825,
+            72205,
+            44752,
+            45223
+          ],
+          "cpu_median_ns": 44951,
+          "cpu_min_ns": 44752,
+          "cpu_max_ns": 72205,
+          "compute_mgas_per_sec": 1402.66
+        },
+        "evm2": {
+          "n": 1000,
+          "median_ns": 26778,
+          "min_ns": 26015,
+          "max_ns": 4023109,
+          "iqr_ns": 934,
+          "mgas_per_sec": 2354.58,
+          "cpu_ns_raw_by_round": [
+            5624287,
+            5519892,
+            5462929,
+            5551179,
+            5435287
+          ],
+          "cpu_overhead_ns_by_round": [
+            274,
+            274,
+            270,
+            272,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            5569487,
+            5465092,
+            5408929,
+            5496779,
+            5380887
+          ],
+          "cpu_ns_per_iter_by_round": [
+            27847,
+            27325,
+            27044,
+            27483,
+            26904
+          ],
+          "cpu_median_ns": 27325,
+          "cpu_min_ns": 26904,
+          "cpu_max_ns": 27847,
+          "compute_mgas_per_sec": 2307.45
+        },
+        "revm": {
+          "n": 1000,
+          "median_ns": 50384,
+          "min_ns": 49615,
+          "max_ns": 2697016,
+          "iqr_ns": 3981,
+          "mgas_per_sec": 1251.41,
+          "cpu_ns_raw_by_round": [
+            10333052,
+            12111815,
+            10158151,
+            10177569,
+            10183265
+          ],
+          "cpu_overhead_ns_by_round": [
+            270,
+            319,
+            271,
+            271,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            10279052,
+            12048015,
+            10103951,
+            10123369,
+            10128865
+          ],
+          "cpu_ns_per_iter_by_round": [
+            51395,
+            60240,
+            50519,
+            50616,
+            50644
+          ],
+          "cpu_median_ns": 50644,
+          "cpu_min_ns": 50519,
+          "cpu_max_ns": 60240,
+          "compute_mgas_per_sec": 1244.98
+        }
+      }
+    },
+    "factorial": {
+      "exit": "Success",
+      "execution_gas_used": 66051,
+      "return_hex": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 11,
+        "buffer_copies_per_iter": 1
+      },
+      "engines": {
+        "blevm": {
+          "n": 1000,
+          "median_ns": 51771,
+          "min_ns": 50046,
+          "max_ns": 4058149,
+          "iqr_ns": 1986,
+          "mgas_per_sec": 1275.83,
+          "cpu_ns_raw_by_round": [
+            10386696,
+            10320215,
+            14871085,
+            10312264,
+            10366750
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            269,
+            328,
+            269,
+            269
+          ],
+          "cpu_ns_total_by_round": [
+            10332496,
+            10266415,
+            14805485,
+            10258464,
+            10312950
+          ],
+          "cpu_ns_per_iter_by_round": [
+            51662,
+            51332,
+            74027,
+            51292,
+            51564
+          ],
+          "cpu_median_ns": 51564,
+          "cpu_min_ns": 51292,
+          "cpu_max_ns": 74027,
+          "compute_mgas_per_sec": 1280.95
+        },
+        "evm2": {
+          "n": 1000,
+          "median_ns": 27153,
+          "min_ns": 26507,
+          "max_ns": 1520156,
+          "iqr_ns": 346,
+          "mgas_per_sec": 2432.55,
+          "cpu_ns_raw_by_round": [
+            5563856,
+            5560339,
+            5499022,
+            5610659,
+            5986431
+          ],
+          "cpu_overhead_ns_by_round": [
+            272,
+            271,
+            271,
+            274,
+            276
+          ],
+          "cpu_ns_total_by_round": [
+            5509456,
+            5506139,
+            5444822,
+            5555859,
+            5931231
+          ],
+          "cpu_ns_per_iter_by_round": [
+            27547,
+            27530,
+            27224,
+            27779,
+            29656
+          ],
+          "cpu_median_ns": 27547,
+          "cpu_min_ns": 27224,
+          "cpu_max_ns": 29656,
+          "compute_mgas_per_sec": 2397.76
+        },
+        "revm": {
+          "n": 1000,
+          "median_ns": 57301,
+          "min_ns": 56777,
+          "max_ns": 8921463,
+          "iqr_ns": 8634,
+          "mgas_per_sec": 1152.7,
+          "cpu_ns_raw_by_round": [
+            12197710,
+            13667590,
+            11634979,
+            11564973,
+            11603003
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            318,
+            270,
+            269,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            12143510,
+            13603990,
+            11580979,
+            11511173,
+            11548603
+          ],
+          "cpu_ns_per_iter_by_round": [
+            60717,
+            68019,
+            57904,
+            57555,
+            57743
+          ],
+          "cpu_median_ns": 57904,
+          "cpu_min_ns": 57555,
+          "cpu_max_ns": 68019,
+          "compute_mgas_per_sec": 1140.7
+        }
+      }
+    },
+    "bswap64": {
+      "exit": "Success",
+      "execution_gas_used": 770,
+      "return_hex": "0x000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000080201000000000000000000000000000000000000000000000000000000000000",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 14,
+        "buffer_copies_per_iter": 1
+      },
+      "engines": {
+        "blevm": {
+          "n": 5000,
+          "median_ns": 1810,
+          "min_ns": 1761,
+          "max_ns": 17423,
+          "iqr_ns": 29,
+          "mgas_per_sec": 425.41,
+          "cpu_ns_raw_by_round": [
+            2093308,
+            2064444,
+            2377861,
+            2078682,
+            2104150
+          ],
+          "cpu_overhead_ns_by_round": [
+            268,
+            269,
+            270,
+            268,
+            268
+          ],
+          "cpu_ns_total_by_round": [
+            1825308,
+            1795444,
+            2107861,
+            1810682,
+            1836150
+          ],
+          "cpu_ns_per_iter_by_round": [
+            1825,
+            1795,
+            2107,
+            1810,
+            1836
+          ],
+          "cpu_median_ns": 1825,
+          "cpu_min_ns": 1795,
+          "cpu_max_ns": 2107,
+          "compute_mgas_per_sec": 421.92
+        },
+        "evm2": {
+          "n": 5000,
+          "median_ns": 1693,
+          "min_ns": 1562,
+          "max_ns": 1165814,
+          "iqr_ns": 86,
+          "mgas_per_sec": 454.81,
+          "cpu_ns_raw_by_round": [
+            1967969,
+            1978205,
+            2012999,
+            2276697,
+            2768843
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            271,
+            271,
+            271,
+            269
+          ],
+          "cpu_ns_total_by_round": [
+            1696969,
+            1707205,
+            1741999,
+            2005697,
+            2499843
+          ],
+          "cpu_ns_per_iter_by_round": [
+            1696,
+            1707,
+            1741,
+            2005,
+            2499
+          ],
+          "cpu_median_ns": 1741,
+          "cpu_min_ns": 1696,
+          "cpu_max_ns": 2499,
+          "compute_mgas_per_sec": 442.27
+        },
+        "revm": {
+          "n": 5000,
+          "median_ns": 1573,
+          "min_ns": 1419,
+          "max_ns": 37471,
+          "iqr_ns": 559,
+          "mgas_per_sec": 489.51,
+          "cpu_ns_raw_by_round": [
+            2609659,
+            2542014,
+            1816182,
+            1858448,
+            1859581
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            348,
+            270,
+            270,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            2338659,
+            2194014,
+            1546182,
+            1588448,
+            1587581
+          ],
+          "cpu_ns_per_iter_by_round": [
+            2338,
+            2194,
+            1546,
+            1588,
+            1587
+          ],
+          "cpu_median_ns": 1588,
+          "cpu_min_ns": 1546,
+          "cpu_max_ns": 2338,
+          "compute_mgas_per_sec": 484.89
+        }
+      }
+    },
+    "counter": {
+      "exit": "Success",
+      "execution_gas_used": 22299,
+      "return_hex": "0x",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 20,
+        "buffer_copies_per_iter": 1
+      },
+      "engines": {
+        "blevm": {
+          "n": 5000,
+          "median_ns": 1039,
+          "min_ns": 973,
+          "max_ns": 10958,
+          "iqr_ns": 99,
+          "mgas_per_sec": 21461.98,
+          "cpu_ns_raw_by_round": [
+            1311516,
+            1310637,
+            1658371,
+            1340479,
+            1305789
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            270,
+            268,
+            271,
+            269
+          ],
+          "cpu_ns_total_by_round": [
+            1040516,
+            1040637,
+            1390371,
+            1069479,
+            1036789
+          ],
+          "cpu_ns_per_iter_by_round": [
+            1040,
+            1040,
+            1390,
+            1069,
+            1036
+          ],
+          "cpu_median_ns": 1040,
+          "cpu_min_ns": 1036,
+          "cpu_max_ns": 1390,
+          "compute_mgas_per_sec": 21441.35
+        },
+        "evm2": {
+          "n": 5000,
+          "median_ns": 1602,
+          "min_ns": 1463,
+          "max_ns": 75006,
+          "iqr_ns": 76,
+          "mgas_per_sec": 13919.48,
+          "cpu_ns_raw_by_round": [
+            1889192,
+            1953488,
+            1921834,
+            1897751,
+            2024219
+          ],
+          "cpu_overhead_ns_by_round": [
+            270,
+            271,
+            270,
+            271,
+            269
+          ],
+          "cpu_ns_total_by_round": [
+            1619192,
+            1682488,
+            1651834,
+            1626751,
+            1755219
+          ],
+          "cpu_ns_per_iter_by_round": [
+            1619,
+            1682,
+            1651,
+            1626,
+            1755
+          ],
+          "cpu_median_ns": 1651,
+          "cpu_min_ns": 1619,
+          "cpu_max_ns": 1755,
+          "compute_mgas_per_sec": 13506.36
+        },
+        "revm": {
+          "n": 5000,
+          "median_ns": 1103,
+          "min_ns": 978,
+          "max_ns": 18700,
+          "iqr_ns": 137,
+          "mgas_per_sec": 20216.68,
+          "cpu_ns_raw_by_round": [
+            1477246,
+            1924251,
+            1427612,
+            1379334,
+            1404309
+          ],
+          "cpu_overhead_ns_by_round": [
+            321,
+            320,
+            278,
+            271,
+            270
+          ],
+          "cpu_ns_total_by_round": [
+            1156246,
+            1604251,
+            1149612,
+            1108334,
+            1134309
+          ],
+          "cpu_ns_per_iter_by_round": [
+            1156,
+            1604,
+            1149,
+            1108,
+            1134
+          ],
+          "cpu_median_ns": 1149,
+          "cpu_min_ns": 1108,
+          "cpu_max_ns": 1604,
+          "compute_mgas_per_sec": 19407.31
+        }
+      }
+    },
+    "erc20_transfer": {
+      "exit": "Success",
+      "execution_gas_used": 13508786,
+      "return_hex": "0x",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 63,
+        "buffer_copies_per_iter": 1
+      },
+      "engines": {
+        "blevm": {
+          "n": 1000,
+          "median_ns": 12544082,
+          "min_ns": 7278624,
+          "max_ns": 116093429,
+          "iqr_ns": 23961859,
+          "mgas_per_sec": 1076.91,
+          "cpu_ns_raw_by_round": [
+            1681478151,
+            1576976926,
+            1622655141,
+            1631653462,
+            1661436762
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            270,
+            269,
+            266,
+            269
+          ],
+          "cpu_ns_total_by_round": [
+            1681423951,
+            1576922926,
+            1622601341,
+            1631600262,
+            1661382962
+          ],
+          "cpu_ns_per_iter_by_round": [
+            8407119,
+            7884614,
+            8113006,
+            8158001,
+            8306914
+          ],
+          "cpu_median_ns": 8158001,
+          "cpu_min_ns": 7884614,
+          "cpu_max_ns": 8407119,
+          "compute_mgas_per_sec": 1655.89
+        },
+        "evm2": {
+          "n": 1000,
+          "median_ns": 10426062,
+          "min_ns": 6230844,
+          "max_ns": 80181611,
+          "iqr_ns": 19292959,
+          "mgas_per_sec": 1295.67,
+          "cpu_ns_raw_by_round": [
+            1310040921,
+            1368369691,
+            1309064853,
+            1487920683,
+            1320522209
+          ],
+          "cpu_overhead_ns_by_round": [
+            273,
+            271,
+            271,
+            271,
+            274
+          ],
+          "cpu_ns_total_by_round": [
+            1309986321,
+            1368315491,
+            1309010653,
+            1487866483,
+            1320467409
+          ],
+          "cpu_ns_per_iter_by_round": [
+            6549931,
+            6841577,
+            6545053,
+            7439332,
+            6602337
+          ],
+          "cpu_median_ns": 6602337,
+          "cpu_min_ns": 6545053,
+          "cpu_max_ns": 7439332,
+          "compute_mgas_per_sec": 2046.06
+        },
+        "revm": {
+          "n": 1000,
+          "median_ns": 11152998,
+          "min_ns": 7254994,
+          "max_ns": 95500676,
+          "iqr_ns": 12270088,
+          "mgas_per_sec": 1211.22,
+          "cpu_ns_raw_by_round": [
+            1514952847,
+            1536227908,
+            1549932129,
+            1517208926,
+            1517566817
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            332,
+            271,
+            269,
+            271
+          ],
+          "cpu_ns_total_by_round": [
+            1514898647,
+            1536161508,
+            1549877929,
+            1517155126,
+            1517512617
+          ],
+          "cpu_ns_per_iter_by_round": [
+            7574493,
+            7680807,
+            7749389,
+            7585775,
+            7587563
+          ],
+          "cpu_median_ns": 7587563,
+          "cpu_min_ns": 7574493,
+          "cpu_max_ns": 7749389,
+          "compute_mgas_per_sec": 1780.39
+        }
+      }
+    },
+    "hash_10k": {
+      "exit": "Success",
+      "execution_gas_used": 2551843,
+      "return_hex": "0x067b44cb1cc46275b78df229d6f92be8f1fa5e549748b6a6ca60abc43577a8cd",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 25,
+        "buffer_copies_per_iter": 1
+      },
+      "engines": {
+        "blevm": {
+          "n": 50,
+          "median_ns": 8125177,
+          "min_ns": 4194801,
+          "max_ns": 52302617,
+          "iqr_ns": 23881518,
+          "mgas_per_sec": 314.07,
+          "cpu_ns_raw_by_round": [
+            44099159,
+            42863637,
+            46373162,
+            43854144,
+            43881942
+          ],
+          "cpu_overhead_ns_by_round": [
+            268,
+            269,
+            283,
+            268,
+            270
+          ],
+          "cpu_ns_total_by_round": [
+            44096479,
+            42860947,
+            46370332,
+            43851464,
+            43879242
+          ],
+          "cpu_ns_per_iter_by_round": [
+            4409647,
+            4286094,
+            4637033,
+            4385146,
+            4387924
+          ],
+          "cpu_median_ns": 4387924,
+          "cpu_min_ns": 4286094,
+          "cpu_max_ns": 4637033,
+          "compute_mgas_per_sec": 581.56
+        },
+        "evm2": {
+          "n": 50,
+          "median_ns": 7996524,
+          "min_ns": 3933648,
+          "max_ns": 27889706,
+          "iqr_ns": 12612381,
+          "mgas_per_sec": 319.12,
+          "cpu_ns_raw_by_round": [
+            40231054,
+            40122046,
+            39532590,
+            40390425,
+            40025696
+          ],
+          "cpu_overhead_ns_by_round": [
+            272,
+            271,
+            271,
+            272,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            40228334,
+            40119336,
+            39529880,
+            40387705,
+            40022976
+          ],
+          "cpu_ns_per_iter_by_round": [
+            4022833,
+            4011933,
+            3952988,
+            4038770,
+            4002297
+          ],
+          "cpu_median_ns": 4011933,
+          "cpu_min_ns": 3952988,
+          "cpu_max_ns": 4038770,
+          "compute_mgas_per_sec": 636.06
+        },
+        "revm": {
+          "n": 50,
+          "median_ns": 4751808,
+          "min_ns": 4440168,
+          "max_ns": 61387422,
+          "iqr_ns": 4191672,
+          "mgas_per_sec": 537.03,
+          "cpu_ns_raw_by_round": [
+            45328668,
+            44846218,
+            45329589,
+            46324629,
+            48338846
+          ],
+          "cpu_overhead_ns_by_round": [
+            272,
+            272,
+            272,
+            272,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            45325948,
+            44843498,
+            45326869,
+            46321909,
+            48336126
+          ],
+          "cpu_ns_per_iter_by_round": [
+            4532594,
+            4484349,
+            4532686,
+            4632190,
+            4833612
+          ],
+          "cpu_median_ns": 4532686,
+          "cpu_min_ns": 4484349,
+          "cpu_max_ns": 4833612,
+          "compute_mgas_per_sec": 562.99
+        }
+      }
+    },
+    "snailtracer": {
+      "exit": "Success",
+      "execution_gas_used": 205066838,
+      "return_hex": "0x000000000000000000000000000000000000000000000000000000000000001900000000000000000000000000000000000000000000000000000000000000180000000000000000000000000000000000000000000000000000000000000063",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 82,
+        "buffer_copies_per_iter": 1
+      },
+      "engines": {
+        "blevm": {
+          "n": 25,
+          "median_ns": 202744315,
+          "min_ns": 77272121,
+          "max_ns": 615893775,
+          "iqr_ns": 176798591,
+          "mgas_per_sec": 1011.46,
+          "cpu_ns_raw_by_round": [
+            392755835,
+            404857544,
+            413236228,
+            401117241,
+            400388757
+          ],
+          "cpu_overhead_ns_by_round": [
+            269,
+            269,
+            270,
+            269,
+            268
+          ],
+          "cpu_ns_total_by_round": [
+            392754490,
+            404856199,
+            413234878,
+            401115896,
+            400387417
+          ],
+          "cpu_ns_per_iter_by_round": [
+            78550898,
+            80971239,
+            82646975,
+            80223179,
+            80077483
+          ],
+          "cpu_median_ns": 80223179,
+          "cpu_min_ns": 78550898,
+          "cpu_max_ns": 82646975,
+          "compute_mgas_per_sec": 2556.2
+        },
+        "evm2": {
+          "n": 25,
+          "median_ns": 117910229,
+          "min_ns": 40975028,
+          "max_ns": 255789136,
+          "iqr_ns": 119899993,
+          "mgas_per_sec": 1739.18,
+          "cpu_ns_raw_by_round": [
+            227754711,
+            235878509,
+            210678925,
+            212287915,
+            213106484
+          ],
+          "cpu_overhead_ns_by_round": [
+            275,
+            270,
+            271,
+            272,
+            273
+          ],
+          "cpu_ns_total_by_round": [
+            227753336,
+            235877159,
+            210677570,
+            212286555,
+            213105119
+          ],
+          "cpu_ns_per_iter_by_round": [
+            45550667,
+            47175431,
+            42135514,
+            42457311,
+            42621023
+          ],
+          "cpu_median_ns": 42621023,
+          "cpu_min_ns": 42135514,
+          "cpu_max_ns": 47175431,
+          "compute_mgas_per_sec": 4811.4
+        },
+        "revm": {
+          "n": 25,
+          "median_ns": 91121457,
+          "min_ns": 70455240,
+          "max_ns": 863131587,
+          "iqr_ns": 92663494,
+          "mgas_per_sec": 2250.48,
+          "cpu_ns_raw_by_round": [
+            366517819,
+            367507873,
+            408687184,
+            357777380,
+            417559201
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            270,
+            271,
+            269,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            366516464,
+            367506523,
+            408685829,
+            357776035,
+            417557841
+          ],
+          "cpu_ns_per_iter_by_round": [
+            73303292,
+            73501304,
+            81737165,
+            71555207,
+            83511568
+          ],
+          "cpu_median_ns": 73501304,
+          "cpu_min_ns": 71555207,
+          "cpu_max_ns": 83511568,
+          "compute_mgas_per_sec": 2789.98
+        }
+      }
+    },
+    "subcall_1000_1wei": {
+      "exit": "Success",
+      "execution_gas_used": 6850505,
+      "return_hex": "0x",
+      "parity_ok": true,
+      "blevm_perf": {
+        "heap_allocs_per_iter": 26,
+        "buffer_copies_per_iter": 2
+      },
+      "engines": {
+        "blevm": {
+          "n": 250,
+          "median_ns": 231990,
+          "min_ns": 219599,
+          "max_ns": 5454129,
+          "iqr_ns": 25282,
+          "mgas_per_sec": 29529.31,
+          "cpu_ns_raw_by_round": [
+            11875101,
+            14911690,
+            11442328,
+            11426191,
+            11451491
+          ],
+          "cpu_overhead_ns_by_round": [
+            268,
+            268,
+            268,
+            268,
+            269
+          ],
+          "cpu_ns_total_by_round": [
+            11861701,
+            14898290,
+            11428928,
+            11412791,
+            11438041
+          ],
+          "cpu_ns_per_iter_by_round": [
+            237234,
+            297965,
+            228578,
+            228255,
+            228760
+          ],
+          "cpu_median_ns": 228760,
+          "cpu_min_ns": 228255,
+          "cpu_max_ns": 297965,
+          "compute_mgas_per_sec": 29946.25
+        },
+        "evm2": {
+          "n": 250,
+          "median_ns": 244493,
+          "min_ns": 239796,
+          "max_ns": 6485379,
+          "iqr_ns": 66134,
+          "mgas_per_sec": 28019.23,
+          "cpu_ns_raw_by_round": [
+            12910837,
+            15898790,
+            12163007,
+            12254614,
+            12309599
+          ],
+          "cpu_overhead_ns_by_round": [
+            274,
+            322,
+            270,
+            269,
+            275
+          ],
+          "cpu_ns_total_by_round": [
+            12897137,
+            15882690,
+            12149507,
+            12241164,
+            12295849
+          ],
+          "cpu_ns_per_iter_by_round": [
+            257942,
+            317653,
+            242990,
+            244823,
+            245916
+          ],
+          "cpu_median_ns": 245916,
+          "cpu_min_ns": 242990,
+          "cpu_max_ns": 317653,
+          "compute_mgas_per_sec": 27857.09
+        },
+        "revm": {
+          "n": 250,
+          "median_ns": 271804,
+          "min_ns": 265197,
+          "max_ns": 10819963,
+          "iqr_ns": 12860,
+          "mgas_per_sec": 25203.84,
+          "cpu_ns_raw_by_round": [
+            13556936,
+            13716935,
+            14723200,
+            13893118,
+            13923371
+          ],
+          "cpu_overhead_ns_by_round": [
+            271,
+            270,
+            272,
+            271,
+            272
+          ],
+          "cpu_ns_total_by_round": [
+            13543386,
+            13703435,
+            14709600,
+            13879568,
+            13909771
+          ],
+          "cpu_ns_per_iter_by_round": [
+            270867,
+            274068,
+            294192,
+            277591,
+            278195
+          ],
+          "cpu_median_ns": 277591,
+          "cpu_min_ns": 270867,
+          "cpu_max_ns": 294192,
+          "compute_mgas_per_sec": 24678.41
+        }
+      }
+    }
+  }
+}

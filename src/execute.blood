@@ -96,7 +96,7 @@ pub fn execute(env: Env, message: Message, gas: u64, move input: Vec<u8>) -> Rec
     let _ = d.touch(msg.caller)
     let _ = d.touch(address(env.origin))
     let _ = d.touch(address(env.coinbase))
-    for i in 1..=10 { let _ = d.touch(word(i)) }
+    d.warm_precompiles()
     let root = journal.begin(mut d)
     let trace = Trace {}
     let code = Host.code(msg.account)

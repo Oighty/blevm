@@ -50,14 +50,22 @@ output  0x4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45
 
 ## Benchmarks
 
-[Five interleaved rounds against alloy-rs/evm2 and bluealloy/revm](BENCHMARKS.md) matched exit status, execution gas and return bytes for **8/8 cases in every round**. The geometric mean speedup over the frozen blevm build was **2.16×**. Factorial improved 3.31× and snailtracer 3.94×. The busy host produced wide timing spreads on the longer cases.
+[Five interleaved rounds with alloy-rs/evm2 and bluealloy/revm](BENCHMARKS.md) matched exit status, execution gas and return bytes on **8/8 transactions in every round**. The guest was heavily loaded. The table shows process CPU time per execution, measured over the same calls as wall time and corrected for clock overhead.
 
-ERC-20 fell from 10,055 to 63 heap allocations per execution. The 1,000-call loop fell from 1,001 to 2 buffer copies. Its median was 236 µs for blevm, 242 µs for evm2 and 271 µs for revm.
+| Case | blevm µs | evm2 µs | revm µs |
+|---|---:|---:|---:|
+| Fibonacci | 44.951 | 27.325 | 50.644 |
+| Factorial | 51.564 | 27.547 | 57.904 |
+| Snailtracer | 80,223.179 | 42,621.023 | 73,501.304 |
+| 1,000 value-bearing calls | 228.760 | 245.916 | 277.591 |
+
+The [full results](bench/results/current.json) include wall and compute Mgas/s, allocation and copy counts, and CPU times by round. Hardware instruction and cycle counters were unavailable on this host.
 
 Run a single case with Blood alone. The last argument sets the iteration count and disables warmup.
 
 ```sh
-blood run --release -- --bench bench/cases.json fibonacci-calldata 1
+blood build --release --opt 3 --lto thin -o /tmp/blevm-pr3
+/tmp/blevm-pr3 --bench bench/cases.json fibonacci-calldata 1
 ```
 
 ## What is proved?
