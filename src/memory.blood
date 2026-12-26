@@ -8,24 +8,32 @@ priv fn memory_cost(n: u64) -> u64 requires n <= MEMORY_LIMIT / 32 {
     3 * n + n * n / 512
 }
 
+@inline(always)
 priv fn expand(mut f: Frame, offset: uint.U256, length: uint.U256) -> Area fails { Fault } {
     if length.is_zero() { return Area {} }
     let start = offset.to_u64_saturating()
     let size = length.to_u64_saturating()
     if start >= MEMORY_LIMIT || size > MEMORY_LIMIT - start { fail .OutOfGas }
-    let n = words(start + size)
-    if n * 32 > f.memory.len() {
-        let fee = memory_cost(n) - memory_cost(f.memory.len() / 32)
-        spend(mut f, fee)?
-        f.memory.reserve(n * 32 - f.memory.len())
-        while f.memory.len() < n * 32 { f.memory.push(0) }
-    }
+    let end = start + size
+    if end > f.memory.len() { grow_memory(mut f, end)? }
     Area { start, size }
 }
 
+@inline(never)
+priv fn grow_memory(mut f: Frame, end: u64) fails { Fault } {
+    let n = words(end)
+    let fee = memory_cost(n) - memory_cost(f.memory.len() / 32)
+    spend(mut f, fee)?
+    f.memory.resize_u8(n * 32, 0)
+}
+
+@inline(always)
 priv fn pop_area(mut f: Frame) -> Area fails { Fault } {
-    let offset = f.stack.pop()?
-    let size = f.stack.pop()?
+    let h = f.stack.items.len()
+    let i = operands(mut f.stack, 2)?
+    let offset = f.stack.items[h - 1]
+    let size = f.stack.items[i]
+    f.stack.items.truncate(i)
     expand(mut f, offset, size)?
 }
 
@@ -41,7 +49,7 @@ priv fn read_word(data: [u8], offset: u64, width: u64) -> uint.U256 requires wid
 
 priv fn copy_into(mut memory: Vec<u8>, dst: Area, data: [u8], src: u64) {
     let count = if src < data.len() { std.num.min(dst.size, data.len() - src) } else { 0 }
-    for i in 0..count { memory[dst.start + i] = data[src + i] }
+    if count > 0 { memory.copy_from_slice(dst.start, data, src, count) }
     for i in count..dst.size { memory[dst.start + i] = 0 }
 }
 
@@ -60,32 +68,36 @@ priv fn copy_data(mut f: Frame, op: u8) fails { Fault } {
         },
         _ => {
             let from = expand(mut f, word(src), length)?
-            if from.start < dst.start {
-                for i in 0..dst.size {
-                    let j = dst.size - i - 1
-                    f.memory[dst.start + j] = f.memory[from.start + j]
-                }
-            } else {
-                for i in 0..dst.size { f.memory[dst.start + i] = f.memory[from.start + i] }
-            }
+            f.memory.copy_within(dst.start, from.start, dst.size)
         },
     }
 }
 
+@inline(always)
 priv fn memory_op(mut f: Frame, op: u8) fails { Fault } {
     spend(mut f, 3)?
-    let offset = f.stack.pop()?
-    let area = expand(mut f, offset, word(if op == 0x53 { 1 } else { 32 }))?
+    let h = f.stack.items.len()
+    let top = next_height(h, 1, 0)?
+    let offset = f.stack.items[top]
+    let area = expand(mut f, offset, word(if op == 0x53 { 1 } else { 32 })) catch { err => {
+        f.stack.items.truncate(top)
+        fail err
+    } }
     if op == 0x51 {
-        let value = read_word(f.memory, area.start, 32)
-        f.stack.push(value)?
+        let bytes = f.memory[area.start..area.start + 32]
+        f.stack.items[top] = uint.U256.from_limbs([
+            std.bytes.load_u64_be(bytes, 24), std.bytes.load_u64_be(bytes, 16),
+            std.bytes.load_u64_be(bytes, 8), std.bytes.load_u64_be(bytes, 0),
+        ])
     } else {
-        let value = f.stack.pop()?
+        let i = operands(mut f.stack, 2)?
+        let value = f.stack.items[i]
         if op == 0x53 {
             f.memory[area.start] = value.low_u64().to_u8()
         } else {
-            copy_into(mut f.memory, area, value.to_be_bytes(), 0)
+            f.memory.copy_from_slice(area.start, value.to_be_bytes(), 0, 32)
         }
+        f.stack.items.truncate(i)
     }
 }
 

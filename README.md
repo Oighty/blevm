@@ -48,6 +48,18 @@ stack   []
 output  0x4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45
 ```
 
+## Benchmarks
+
+[Five interleaved rounds against alloy-rs/evm2 and bluealloy/revm](BENCHMARKS.md) matched exit status, execution gas and return bytes for **8/8 cases in every round**. The geometric mean speedup over the frozen blevm build was **2.16×**. Factorial improved 3.31× and snailtracer 3.94×. The busy host produced wide timing spreads on the longer cases.
+
+ERC-20 fell from 10,055 to 63 heap allocations per execution. The 1,000-call loop fell from 1,001 to 2 buffer copies. Its median was 236 µs for blevm, 242 µs for evm2 and 271 µs for revm.
+
+Run a single case with Blood alone. The last argument sets the iteration count and disables warmup.
+
+```sh
+blood run --release -- --bench bench/cases.json fibonacci-calldata 1
+```
+
 ## What is proved?
 
 The [proof tests](src/proof_tests.blood) require `verify.Proof.Proved` and pin graph sizes. Each run uses exact breadth-first exploration with no depth or state cutoff. A separate test deliberately stops at 16 states and requires `Bounded`.
@@ -90,4 +102,4 @@ The compiler enforces consumption. The choice between commit and revert remains 
 - [The interpreter](src/interpreter.blood) runs to the next frame boundary. [Call preparation](src/calls.blood) separates the destination account, executing code, caller, value and output region. A vector of suspended frames keeps EVM depth independent of the native stack.
 - [The host](src/host.blood) supplies an immutable starting world. [The journal](src/journal.blood) records changes and checkpoints. `execute` returns an inspectable receipt. `transact` also publishes successful persistent changes to an in-memory world.
 
-This is a research interpreter. It handles legacy bytecode including CREATE, CREATE2, MCOPY, transient storage, blob environment fields and Cancun SELFDESTRUCT. It omits precompile implementations, transaction validation, intrinsic gas, access-list input, fee settlement and block processing. Memory is capped at 64 MiB per frame. See [DECISIONS.md](DECISIONS.md) for the execution boundary and [NOTES.md](NOTES.md) for reproducible Blood findings.
+This is a research interpreter. It handles legacy bytecode including CREATE, CREATE2, MCOPY, transient storage, blob environment fields and Cancun SELFDESTRUCT. Creation also checks for nonempty storage under [EIP-7610](https://eips.ethereum.org/EIPS/eip-7610). It omits precompile implementations, transaction validation, intrinsic gas, access-list input, fee settlement and block processing. Memory is capped at 64 MiB per frame. See [DECISIONS.md](DECISIONS.md) for the execution boundary and [NOTES.md](NOTES.md) for reproducible Blood findings.

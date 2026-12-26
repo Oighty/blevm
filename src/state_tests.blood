@@ -57,7 +57,7 @@ test "LOG0 through LOG4 capture byte slices and topics in pop order" {
         for i in 0..n { emit(mut code, [0x60, (n - i).to_u8()]) }
         emit(mut code, [0x60, 1, 0x5f, 0xa0 + n.to_u8()])
         let r = run_code(move code, 3000)
-        let entry = r.changes.logs[0]
+        let entry = r.changes.log(0)
         assert entry.emitter == word(16) && entry.data == [42u8]
         assert entry.topics.len() == n
         for i in 0..n { assert entry.topics[i] == word(i + 1) }
@@ -171,4 +171,42 @@ test "SELFDESTRUCT in initcode deletes at settlement and the whole effect can re
         assert r.changes.deleted.contains(target) == !reverting
         assert (db.balances.lookup(word(32)) ?? word(0)) == flag(!reverting)
     }
+}
+
+test "EIP-7610 rejects storage-only collisions for CREATE and CREATE2" {
+    for salted in [false, true] {
+        let db = pair(deploy_code(salted), [])
+        let init: Vec<u8> = [0x60, 0x5f, 0x5f, 0x53, 0x60, 1, 0x5f, 0xf3]
+        let target = if salted { create2_address(word(16), word(0), init) } else { create_address(word(16), 0) }
+        let slot = journal.Slot { account: target, key: word(42) }
+        db.storage.insert(slot, word(9))
+        let r = run_pair(mut db)
+        assert r.exit == .Success && r.stack == [word(0)]
+        assert r.gas_left == (200000u64 - 32021 - if salted { 8 } else { 0 }) / 64
+        assert db.nonces.lookup(word(16)) == .Some(1) && r.changes.accounts.contains(target)
+        assert !db.nonces.contains(target) && !db.code.contains(target)
+        assert db.storage.lookup(slot) == .Some(word(9)) && r.trace.exits.len() == 1
+        let empty = pair(deploy_code(salted), [])
+        empty.storage.insert(slot, word(0))
+        assert run_pair(mut empty).stack == [target]
+    }
+}
+
+test "storage collision checks respect slot overrides and ignore transient values" {
+    let db = journal.World {}
+    let account = word(16)
+    let slot = journal.Slot { account, key: word(5) }
+    db.storage.insert(slot, word(6))
+    let d = journal.Delta.new()
+    let mark = journal.begin(mut d)
+    provide { InMemory(db) } {
+        assert Host.has_storage(account, d.storage)
+        d.store(slot, word(0), 0)
+        d.tstore(slot, word(7))
+        assert !Host.has_storage(account, d.storage)
+        d.store(journal.Slot { account, key: word(9) }, word(8), 0)
+        assert Host.has_storage(account, d.storage)
+    }
+    journal.revert(mut d, move mark)
+    assert d.storage.is_empty()
 }

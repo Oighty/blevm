@@ -95,7 +95,10 @@ priv fn run_hex(args: Vec<str>) -> u8 needs { Tracer, std.sys.Stdio } fails { st
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, Silent } {
         let args = std.os.args()
-        if !args.is_empty() { return run_hex(args)? }
+        if !args.is_empty() {
+            if args[0] == "--bench" { return run_bench_cli(args)? }
+            return run_hex(args)?
+        }
         std.sys.Stdio.write_out("blevm  /  Cancun bytecode in Blood\n\n")?
         let counter = counter_demo()?
         let hash = hash_demo()?

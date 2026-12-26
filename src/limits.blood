@@ -13,7 +13,6 @@ impl verify.Model<Height, Effect> for Heights {
     fn init(_m: Self, mut out: Vec<Height>) { out.push(.At(0)) }
 
     fn actions(_m: Self, _s: Height, mut out: Vec<Effect>) {
-        // Ordinary opcodes consume up to seven operands and leave zero or one.
         for take in 0..=7 {
             out.push(Effect { take, put: 0 })
             out.push(Effect { take, put: 1 })

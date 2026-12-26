@@ -6,7 +6,31 @@ priv fn flag(value: bool) -> uint.U256 {
     if value { uint.U256.ONE } else { uint.U256.ZERO }
 }
 
-priv fn address(value: uint.U256) -> uint.U256 { value.shl(96).shr(96) }
+priv fn address(value: uint.U256) -> uint.U256 {
+    uint.U256.from_limbs([value.limbs[0], value.limbs[1], value.limbs[2] & 0xffffffff, 0])
+}
+
+@inline
+priv fn narrow(x: uint.U256) -> bool {
+    (x.limbs[1] | x.limbs[2] | x.limbs[3]) == 0
+}
+
+priv fn product(a: uint.U256, b: uint.U256) -> uint.U256 {
+    if narrow(a) && narrow(b) { return uint.U256.from_wide(std.u64.mul_wide(a.low_u64(), b.low_u64())) }
+    a.wrapping_mul(b)
+}
+
+priv fn quotient(a: uint.U256, b: uint.U256) -> uint.U256 {
+    if b.is_zero() { return uint.U256.ZERO }
+    if narrow(a) && narrow(b) { return word(a.low_u64() / b.low_u64()) }
+    a.div(b) ?? uint.U256.ZERO
+}
+
+priv fn residue(a: uint.U256, b: uint.U256) -> uint.U256 {
+    if b.is_zero() { return uint.U256.ZERO }
+    if narrow(a) && narrow(b) { return word(a.low_u64() % b.low_u64()) }
+    a.rem(b) ?? uint.U256.ZERO
+}
 
 priv fn magnitude(x: uint.U256) -> uint.U256 {
     if x.bit(255) { x.wrapping_neg() } else { x }
@@ -17,12 +41,12 @@ priv fn signed_less(a: uint.U256, b: uint.U256) -> bool {
 }
 
 priv fn signed_div(a: uint.U256, b: uint.U256) -> uint.U256 {
-    let q = magnitude(a).div(magnitude(b)) ?? uint.U256.ZERO
+    let q = quotient(magnitude(a), magnitude(b))
     if a.bit(255) != b.bit(255) { q.wrapping_neg() } else { q }
 }
 
 priv fn signed_mod(a: uint.U256, b: uint.U256) -> uint.U256 {
-    let r = magnitude(a).rem(magnitude(b)) ?? uint.U256.ZERO
+    let r = residue(magnitude(a), magnitude(b))
     if a.bit(255) { r.wrapping_neg() } else { r }
 }
 
@@ -51,14 +75,18 @@ priv fn modular(op: u8, a: uint.U256, b: uint.U256, modulus: uint.U256) -> uint.
     (wide.rem(modulus.to_u512()) ?? uint.U512.ZERO).low_u256()
 }
 
-priv fn binary(op: u8, a: uint.U256, b: uint.U256) -> uint.U256 fails { Fault } {
+@inline(always)
+priv fn binary(op: u8, a: uint.U256, b: uint.U256) -> uint.U256
+    requires (op >= 1 && op <= 7) || op == 0x0a || op == 0x0b
+        || (op >= 0x10 && op <= 0x1d && op != 0x15 && op != 0x19)
+{
     match op {
         0x01 => a.wrapping_add(b),
-        0x02 => a.wrapping_mul(b),
+        0x02 => product(a, b),
         0x03 => a.wrapping_sub(b),
-        0x04 => a.div(b) ?? uint.U256.ZERO,
+        0x04 => quotient(a, b),
         0x05 => signed_div(a, b),
-        0x06 => a.rem(b) ?? uint.U256.ZERO,
+        0x06 => residue(a, b),
         0x07 => signed_mod(a, b),
         0x0a => exp(a, b),
         0x0b => sign_extend(a, b),
@@ -73,7 +101,6 @@ priv fn binary(op: u8, a: uint.U256, b: uint.U256) -> uint.U256 fails { Fault } 
         0x1a => if a < word(32) { uint.U256.from_u8(b.to_be_bytes()[a.low_u64()]) } else { uint.U256.ZERO },
         0x1b => b.shl(a.to_u64_saturating()),
         0x1c => b.shr(a.to_u64_saturating()),
-        0x1d => sar(b, a.to_u64_saturating()),
-        _ => fail .InvalidOpcode(op),
+        _ => sar(b, a.to_u64_saturating()),
     }
 }

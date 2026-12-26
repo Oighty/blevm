@@ -12,17 +12,35 @@ priv fn lend(gas: u64, request: u64, paying: bool) -> Loan fails { Fault } {
     Loan { parent: available - sent, child: sent + stipend }
 }
 
-priv fn prepare_call(mut f: Frame, mut d: journal.Delta, depth: u64, op: u8) -> Option<Frame>
+priv struct CallBuffers {
+    source: Option<uint.U256> = .None
+    code: Vec<u8> = []
+    jumps: Vec<u64> = []
+    input: Vec<u8> = []
+    stack: Vec<uint.U256> = []
+    memory: Vec<u8> = []
+}
+
+priv fn prepare_call(mut f: Frame, mut d: journal.Delta, depth: u64, op: u8, mut spare: CallBuffers) -> Option<Frame>
     needs { Host } fails { Fault }
 {
-    let request = f.stack.pop()?.to_u64_saturating()
-    let target = address(f.stack.pop()?)
-    let value = if op == 0xf1 || op == 0xf2 { f.stack.pop()? } else { uint.U256.ZERO }
+    let h = f.stack.items.len()
+    let explicit_value = op == 0xf1 || op == 0xf2
+    let i = operands(mut f.stack, if explicit_value { 3 } else { 2 })?
+    let request = f.stack.items[h - 1].to_u64_saturating()
+    let target = address(f.stack.items[h - 2])
+    let value = if explicit_value { f.stack.items[i] } else { uint.U256.ZERO }
+    f.stack.items.truncate(i)
     if op == 0xf1 && !value.is_zero() { writable(f.msg)? }
     let args = pop_area(mut f)?
     let dest = pop_area(mut f)?
     spend(mut f, access(mut d, target))?
-    let code = code_at(d, target)
+    let source: Option<uint.U256> = if d.code.contains(target) { .None } else { .Some(target) }
+    let reuse = source.is_some() && source == spare.source
+    let code = if reuse {
+        spare.source = .None
+        std.mem.take(mut spare.code)
+    } else { code_at(d, target) }
     if op == 0xf1 && !value.is_zero() && empty_account(d, target, code) {
         spend(mut f, 25000)?
     }
@@ -30,7 +48,7 @@ priv fn prepare_call(mut f: Frame, mut d: journal.Delta, depth: u64, op: u8) -> 
     f.gas = loan.parent
     f.last.clear()
     f.stack.push(uint.U256.ZERO)?
-    if depth >= MAX_DEPTH || balance(d, f.msg.account) < value {
+    if depth >= MAX_DEPTH || (!value.is_zero() && balance(d, f.msg.account) < value) {
         f.gas += loan.child
         return .None
     }
@@ -39,8 +57,16 @@ priv fn prepare_call(mut f: Frame, mut d: journal.Delta, depth: u64, op: u8) -> 
         0xf2 => Message { account: f.msg.account, caller: f.msg.account, value, read_only: f.msg.read_only },
         _ => Message { account: target, caller: f.msg.account, value, read_only: f.msg.read_only || op == 0xfa },
     }
-    let input = f.memory.slice(args.start, args.start + args.size)
+    let input = std.mem.take(mut spare.input)
+    input.clear()
+    input.push_bytes(f.memory[args.start..args.start + args.size])
     let child = frame(move msg, loan.child, move code, move input)
+    child.source = source
+    if reuse { child.jumps = std.mem.take(mut spare.jumps) }
+    child.stack.items = std.mem.take(mut spare.stack)
+    child.stack.items.clear()
+    child.memory = std.mem.take(mut spare.memory)
+    child.memory.clear()
     if op == 0xf1 { child.payment = value }
     child.destination = dest
     .Some(child)
@@ -97,7 +123,9 @@ priv fn prepare_create(mut f: Frame, mut d: journal.Delta, depth: u64, salted: b
     let _ = d.touch(target)
     let sent = forwarded(f.gas, std.u64.MAX)
     spend(mut f, sent)?
-    if nonce(d, target) != 0 || !code_at(d, target).is_empty() { return .None }
+    if nonce(d, target) != 0 || !code_at(d, target).is_empty() || Host.has_storage(target, d.storage) {
+        return .None
+    }
     let msg = Message { account: target, caller: sender, value }
     let child = frame(move msg, sent, move init, [])
     child.payment = value

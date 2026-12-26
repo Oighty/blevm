@@ -23,7 +23,7 @@ priv fn settle(mut d: journal.Delta, move checkpoint: journal.JournalCheckpoint,
     }
 }
 
-priv fn resume(mut parent: Frame, move child: Frame) {
+priv fn resume(mut parent: Frame, move child: Frame, mut spare: CallBuffers) {
     parent.gas += child.gas
     if child.halt is .Success {
         let i = parent.stack.items.len() - 1
@@ -33,8 +33,17 @@ priv fn resume(mut parent: Frame, move child: Frame) {
     let size = std.num.min(dest.size, child.output.len())
     copy_into(mut parent.memory, Area { size, ..dest }, child.output, 0)
     parent.last = child.output
+    if child.source.is_some() {
+        spare.source = child.source
+        spare.code = child.code
+        spare.jumps = child.jumps
+    }
+    spare.input = child.input
+    spare.stack = child.stack.items
+    spare.memory = child.memory
 }
 
+@cold
 priv fn abort(mut f: Frame, fault: Fault) {
     f.gas = 0
     f.output.clear()
@@ -43,9 +52,10 @@ priv fn abort(mut f: Frame, fault: Fault) {
 
 priv fn drive(mut active: Frame, mut d: journal.Delta, env: Env, mut trace: Trace) needs { Host, Tracer } {
     let parents = Vec.new_linear<Suspended>()
+    let spare = CallBuffers {}
     loop {
         let entry = if active.halt is .Success {
-            interpret(mut active, mut d, env, parents.len(), mut trace) catch { err => {
+            interpret(mut active, mut d, env, parents.len(), mut trace, mut spare) catch { err => {
                 abort(mut active, err)
                 .None
             } }
@@ -70,7 +80,7 @@ priv fn drive(mut active: Frame, mut d: journal.Delta, env: Env, mut trace: Trac
         Tracer.finished(mut trace, parents.len() + 1, active.halt, active.msg.read_only, d, checkpoint)
         settle(mut d, move checkpoint, active.halt)
         let child = std.mem.replace(mut active, move parent)
-        resume(mut active, move child)
+        resume(mut active, move child, mut spare)
     }
     assert parents.is_empty()
     Vec.drain_with(move parents) { move pending =>

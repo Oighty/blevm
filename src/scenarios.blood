@@ -179,7 +179,7 @@ priv fn audit(p: Plan, r: Receipt) -> Option<str> {
     }
     if transient && d.transient.lookup(k) != .Some(word(2)) { return .Some("transient value") }
     if d.logs.len() != (if logged { 1 } else { 0 }) { return .Some("log rollback") }
-    if logged && d.logs[0].emitter != owner { return .Some("emitter") }
+    if logged && d.log(0).emitter != owner { return .Some("emitter") }
     if d.balances.len() != (if paid { 2 } else { 0 }) { return .Some("value rollback") }
     if paid && (d.balances.lookup(owner) != .Some(word(3)) || d.balances.lookup(word(64)) != .Some(word(1))) {
         return .Some("payment")

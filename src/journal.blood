@@ -3,11 +3,18 @@ namespace journal
 @derive(Copy, Eq, Hash)
 pub struct Slot { pub account: uint.U256, pub key: uint.U256 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Log {
     pub emitter: uint.U256
-    pub topics: Vec<uint.U256>
-    pub data: Vec<u8>
+    pub topics: [uint.U256]
+    pub data: [u8]
+}
+
+@derive(Copy)
+priv struct LogSpan {
+    emitter: uint.U256
+    topic_end: u64
+    data_end: u64
 }
 
 pub struct World {
@@ -43,11 +50,14 @@ pub struct Delta {
     priv transient: Map<Slot, uint.U256> = []
     priv accounts: Set<uint.U256> = []
     priv slots: Set<Slot> = []
-    priv logs: Vec<Log> = []
+    priv logs: Vec<LogSpan> = []
+    priv topics: Vec<uint.U256> = []
+    priv data: Vec<u8> = []
+    priv empty_root_storage: bool = false
     priv refund: i64 = 0
 }
 
-pub fn Delta.new() -> Delta { Delta {} }
+pub fn Delta.new() -> Delta { Delta { accounts: Set.with_capacity<uint.U256>(14) } }
 
 pub linear struct JournalCheckpoint {
     priv depth: u64
@@ -57,6 +67,7 @@ pub linear struct JournalCheckpoint {
 }
 
 pub fn begin(mut d: Delta) -> JournalCheckpoint {
+    if d.depth == 0 { d.empty_root_storage = d.storage.is_empty() }
     d.depth += 1
     JournalCheckpoint { depth: d.depth, cursor: d.undo.len(), log_count: d.logs.len(), refund: d.refund }
 }
@@ -89,7 +100,11 @@ pub fn revert(mut d: Delta, move checkpoint: JournalCheckpoint) {
     let JournalCheckpoint { depth, cursor, log_count, refund } = move checkpoint
     assert depth == d.depth
     d.depth -= 1
-    d.logs.truncate(log_count)
+    if log_count < d.logs.len() {
+        d.logs.truncate(log_count)
+        d.topics.truncate(if log_count == 0 { 0 } else { d.logs[log_count - 1].topic_end })
+        d.data.truncate(if log_count == 0 { 0 } else { d.logs[log_count - 1].data_end })
+    }
     d.refund = refund
     while d.undo.len() > cursor {
         let i = d.undo.len() - 1
@@ -109,13 +124,13 @@ pub fn revert(mut d: Delta, move checkpoint: JournalCheckpoint) {
 }
 
 pub fn Delta.balance(mut d: Delta, k: uint.U256, value: uint.U256) {
-    d.undo.push(.Balance(k, d.balances.lookup(k)))
-    d.balances.insert(k, value)
+    let old = d.balances.replace(k, value)
+    d.undo.push(.Balance(k, old))
 }
 
 pub fn Delta.nonce(mut d: Delta, k: uint.U256, value: u64) {
-    d.undo.push(.Nonce(k, d.nonces.lookup(k)))
-    d.nonces.insert(k, value)
+    let old = d.nonces.replace(k, value)
+    d.undo.push(.Nonce(k, old))
 }
 
 pub fn Delta.create(mut d: Delta, k: uint.U256) {
@@ -133,17 +148,34 @@ pub fn Delta.deploy(mut d: Delta, k: uint.U256, move code: Vec<u8>) {
 }
 
 pub fn Delta.store(mut d: Delta, k: Slot, value: uint.U256, refund: i64) {
-    d.undo.push(.Store(k, d.storage.lookup(k)))
-    d.storage.insert(k, value)
+    let old = d.storage.replace(k, value)
+    if d.depth != 1 || !d.empty_root_storage || old.is_none() {
+        d.undo.push(.Store(k, old))
+    }
     d.refund += refund
 }
 
 pub fn Delta.tstore(mut d: Delta, k: Slot, value: uint.U256) {
-    d.undo.push(.Transient(k, d.transient.lookup(k)))
-    d.transient.insert(k, value)
+    let old = d.transient.replace(k, value)
+    d.undo.push(.Transient(k, old))
 }
 
-pub fn Delta.emit_log(mut d: Delta, move entry: Log) { d.logs.push(move entry) }
+pub fn Delta.emit_log(mut d: Delta, emitter: uint.U256, stack_topics: [uint.U256], data: [u8]) {
+    let i = stack_topics.len()
+    while i > 0 {
+        i -= 1
+        d.topics.push(stack_topics[i])
+    }
+    d.data.push_bytes(data)
+    d.logs.push(LogSpan { emitter, topic_end: d.topics.len(), data_end: d.data.len() })
+}
+
+pub fn Delta.log(d: Delta, i: u64) -> Log {
+    let span = d.logs[i]
+    let start = if i == 0 { 0 } else { d.logs[i - 1].topic_end }
+    let offset = if i == 0 { 0 } else { d.logs[i - 1].data_end }
+    Log { emitter: span.emitter, topics: d.topics[start..span.topic_end], data: d.data[offset..span.data_end] }
+}
 
 /// True on the first access in the current transaction and journal scope.
 pub fn Delta.touch(mut d: Delta, k: uint.U256) -> bool {

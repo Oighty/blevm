@@ -8,7 +8,7 @@ test "signed boundaries and full-width reduction" {
     assert signed_mod(word(7).wrapping_neg(), word(3)) == max
     assert sign_extend(word(0), word(128)) == word(128).wrapping_neg()
     assert sar(min, 256) == max
-    assert binary(0x1b, min, word(1))?.is_zero()
+    assert binary(0x1b, min, word(1)).is_zero()
     assert modular(8, max, max, max).is_zero()
     assert modular(9, max, max, max.wrapping_sub(word(1))) == word(1)
     assert exp(word(2), min).is_zero()
@@ -33,15 +33,15 @@ test "opcode vectors use the top word as the left operand" {
 
 test "division by zero, signed comparisons and unbounded shifts" {
     for op in [4u8, 5, 6, 7] {
-        assert binary(op, uint.U256.MAX, word(0))?.is_zero()
+        assert binary(op, uint.U256.MAX, word(0)).is_zero()
     }
     let max = uint.U256.MAX
-    assert binary(0x12, max, word(0))? == word(1)
-    assert binary(0x13, word(0), max)? == word(1)
-    assert binary(0x1a, word(32), max)?.is_zero()
-    assert binary(0x1c, max, max)?.is_zero()
-    assert binary(0x1d, max, max)? == max
-    assert binary(0x0b, max, word(128))? == word(128)
+    assert binary(0x12, max, word(0)) == word(1)
+    assert binary(0x13, word(0), max) == word(1)
+    assert binary(0x1a, word(32), max).is_zero()
+    assert binary(0x1c, max, max).is_zero()
+    assert binary(0x1d, max, max) == max
+    assert binary(0x0b, max, word(128)) == word(128)
     assert modular(8, max, max, word(0)).is_zero()
     assert modular(9, max, max, word(0)).is_zero()
     assert exp(word(0), word(0)) == word(1)
@@ -55,4 +55,13 @@ test "ternary operand order, unary operations and EXP byte pricing" {
     let power = run_code([0x61, 1, 0, 0x60, 2, 0x0a], 116)
     assert power.exit == .Success && power.gas_left == 0
     assert power.stack == [word(0)]
+}
+
+test "word fast paths keep the high product and wide divisors" {
+    let max = word(std.u64.MAX)
+    let wide = max.wrapping_add(word(1))
+    assert product(max, max) == max.wrapping_mul(max)
+    assert product(wide, max) == wide.wrapping_mul(max)
+    assert quotient(max, wide).is_zero() && residue(max, wide) == max
+    assert quotient(wide, max) == word(1) && residue(wide, max) == word(1)
 }

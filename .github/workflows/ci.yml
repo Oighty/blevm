@@ -42,3 +42,20 @@ jobs:
       - run: blood test src/properties_tests.blood --seeds 128
       - run: scripts/check-linearity.sh
       - run: blood run
+      - name: Check Fibonacci against frozen benchmark
+        run: |
+          blood run --release -- --bench bench/cases.json fibonacci-calldata 1 > "$RUNNER_TEMP/bench.json"
+          python3 - "$RUNNER_TEMP/bench.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          case = "fibonacci-calldata"
+          expected = json.loads(Path("bench/results/baseline.json").read_text())["results"][case]
+          row, = json.loads(Path(sys.argv[1]).read_text())
+          if row["name"] != case or row["iters"] != 1:
+              raise SystemExit("Unexpected case or iteration count")
+          for field in ("exit", "execution_gas_used", "return_hex"):
+              if row[field] != expected[field]:
+                  raise SystemExit(f"{case} {field} expected {expected[field]}, got {row[field]}")
+          PY

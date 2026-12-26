@@ -3,3 +3,5 @@ target/
 *.o
 *.out
 .DS_Store
+bench/rust-runner/target/
+bench/results/*.tmp

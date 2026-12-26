@@ -125,3 +125,25 @@ test "Ethereum Keccak padding, input and per-word cost" {
     assert abc.stack[0] == uint.U256.parse_hex("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45")?
     assert abc.gas_left == 0
 }
+
+test "JUMPDEST bits cross 64-byte boundaries and skip PUSH data" {
+    let code = Vec.filled<u8>(130, 0x5b)
+    code[63] = 0x7f
+    code[127] = 0x60
+    let bits = jump_map(code)
+    assert bits.len() == 3
+    assert bits[0] == std.u64.MAX >> 1
+    assert bits[1] == 0x7fffffff00000000
+    assert bits[2] == 2
+}
+
+test "operand faults leave the same diagnostic stack as sequential pops" {
+    for op in [0x01u8, 0x57, 0x52, 0xf1] {
+        let r = run_code([0x60, 1, op], 50000)
+        assert r.exit == .Exception(.Underflow) && r.stack.is_empty()
+    }
+    let exp_fault = run_code([0x60, 42, 0x60, 2, 0x60, 3, 0x0a], 19)
+    assert exp_fault.exit == .Exception(.OutOfGas) && exp_fault.stack == [word(42)]
+    let memory_fault = run_code([0x60, 42, 0x5f, 0x52], 8)
+    assert memory_fault.exit == .Exception(.OutOfGas) && memory_fault.stack == [word(42)]
+}
