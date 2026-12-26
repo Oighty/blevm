@@ -37,6 +37,28 @@ test "every PUSH width advances past immediates and truncated pushes pad on the 
     assert truncated.stack == [word(0xab0000)]
 }
 
+test "EOF-truncated PUSH1 and PUSH2 pad missing immediate bytes with zero" {
+    let push1_missing = run_code([0x60], 3)
+    assert push1_missing.exit is .Success
+    assert push1_missing.stack == [word(0)]
+    assert push1_missing.gas_left == 0
+
+    let push2_missing = run_code([0x61], 3)
+    assert push2_missing.exit is .Success
+    assert push2_missing.stack == [word(0)]
+    assert push2_missing.gas_left == 0
+
+    let push2_partial = run_code([0x61, 0xab], 3)
+    assert push2_partial.exit is .Success
+    assert push2_partial.stack == [word(0xab00)]
+    assert push2_partial.gas_left == 0
+
+    let push1_full = run_code([0x60, 0xab], 3)
+    assert push1_full.stack == [word(0xab)]
+    let push2_full = run_code([0x61, 0xab, 0xcd], 3)
+    assert push2_full.stack == [word(0xabcd)]
+}
+
 test "all DUP and SWAP depths check exactly the required inputs" {
     for n in 1..=16 {
         let code: Vec<u8> = []
