@@ -1,0 +1,176 @@
+namespace blevm
+
+priv const REQUIRE_ZERO: u8 = 0x0c
+priv const REQUIRE_NONZERO: u8 = 0x0d
+
+@derive(Copy)
+priv struct RegisterOp { op: u8, a: u8, b: u8, dst: u8 }
+
+// Slots 0..63 are inputs below the initial stack pointer. Registers 64..127
+// stage overlapping copies, and 128..175 hold constants and arithmetic results.
+priv struct LoopPlan {
+    ops: Vec<RegisterOp> = []
+    steps: Vec<Step> = []
+    slots: [u8; 128] = [0u8; 128]
+    sp: u64 = 64
+    low: u64 = 64
+    cost: u64 = 0
+}
+
+@inline(never)
+priv fn decode_loop(code: [u8], start: u64, end: u64, stop: u64, height: u64, depth: u64, mut regs: [uint.U256; 256]) -> LoopPlan {
+    let p = LoopPlan {}
+    for i in 0..64 { p.slots[i] = i.to_u8() }
+    let pc = start
+    let sp: u64 = 64
+    let next: u8 = 128
+    while pc < stop && p.steps.len() < 48 && sp >= 17 {
+        let before = sp
+        let op = code[pc]
+        let step = Step { depth, pc, op, gas: p.cost, height: height + sp - 64 }
+        let cost: u64 = 3
+        let need: u64 = 0
+        match op {
+            0x5b => cost = 1,
+            0x50 => {
+                cost = 2
+                need = 1
+                sp -= 1
+            },
+            x if x >= 0x5f && x <= 0x7f => {
+                if x == 0x5f { cost = 2 }
+                let width = x.to_u64() - 0x5f
+                regs[next.to_u64()] = read_word(code, pc + 1, width)
+                pc += width
+                p.slots[sp] = next
+                next += 1
+                sp += 1
+            },
+            x if x >= 0x80 && x <= 0x8f => {
+                need = x.to_u64() - 0x7f
+                p.slots[sp] = p.slots[sp - need]
+                sp += 1
+            },
+            x if x >= 0x90 && x <= 0x9f => {
+                need = x.to_u64() - 0x8e
+                let tmp = p.slots[sp - need]
+                p.slots[sp - need] = p.slots[sp - 1]
+                p.slots[sp - 1] = tmp
+            },
+            0x56 | 0x57 => {
+                if op == 0x56 && pc + 1 != end { break }
+                cost = if op == 0x56 { 8 } else { 10 }
+                need = if op == 0x56 { 1 } else { 2 }
+                if op == 0x57 {
+                    let taken = pc + 1 == end
+                    let cond = p.slots[sp - 2]
+                    if p.steps.len() >= 2 && p.steps[p.steps.len() - 2].op == 0x15
+                        && p.ops[p.ops.len() - 1].dst == cond && p.slots[sp - 1] != cond {
+                        cond = p.ops[p.ops.len() - 1].a
+                        taken = !taken
+                        p.ops.truncate(p.ops.len() - 1)
+                    }
+                    let guard = if taken { REQUIRE_NONZERO } else { REQUIRE_ZERO }
+                    p.ops.push(RegisterOp { op: guard, a: cond, b: 0, dst: 0 })
+                }
+                if pc + 1 == end {
+                    let prev = p.steps[p.steps.len() - 1].op
+                    if prev < 0x5f || prev > 0x7f { break }
+                    if regs[p.slots[sp - 1].to_u64()] != word(start) { break }
+                }
+                sp -= need
+            },
+            0x01 | 0x02 | 0x03 | 0x05 | 0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x17 | 0x18 => {
+                if op == 2 || op == 5 { cost = 5 }
+                need = if op == 0x15 { 1 } else { 2 }
+                p.ops.push(RegisterOp { op, a: p.slots[sp - 1], b: p.slots[sp - 2], dst: next })
+                sp = sp + 1 - need
+                p.slots[sp - 1] = next
+                next += 1
+            },
+            _ => break,
+        }
+        if step.height < need || sp + height > 1024 + 64 { break }
+        p.low = std.num.min(p.low, before - need)
+        p.cost += cost
+        pc += 1
+        p.steps.push(step)
+    }
+    p.sp = sp
+    p
+}
+
+@inline(always)
+priv fn evaluate(ops: [RegisterOp], mut regs: [uint.U256; 256]) -> bool {
+    for instr in ops {
+        let i = instr.a.to_u64()
+        let j = instr.b.to_u64()
+        let k = instr.dst.to_u64()
+        if instr.op == REQUIRE_ZERO || instr.op == REQUIRE_NONZERO {
+            if regs[i].is_zero() != (instr.op == REQUIRE_ZERO) { return false }
+            continue
+        }
+        let result = match instr.op {
+            0x15 => flag(regs[i].is_zero()),
+            0x01 => binary(0x01, regs[i], regs[j]),
+            0x02 => binary(0x02, regs[i], regs[j]),
+            0x03 => binary(0x03, regs[i], regs[j]),
+            0x05 => binary(0x05, regs[i], regs[j]),
+            0x10 => binary(0x10, regs[i], regs[j]),
+            0x11 => binary(0x11, regs[i], regs[j]),
+            0x12 => binary(0x12, regs[i], regs[j]),
+            0x13 => binary(0x13, regs[i], regs[j]),
+            0x14 => binary(0x14, regs[i], regs[j]),
+            0x16 => binary(0x16, regs[i], regs[j]),
+            0x17 => binary(0x17, regs[i], regs[j]),
+            _ => binary(0x18, regs[i], regs[j]),
+        }
+        // Separate stores avoid reloading ADD and SUB results from a temporary.
+        regs[k].limbs[0] = result.limbs[0]
+        regs[k].limbs[1] = result.limbs[1]
+        regs[k].limbs[2] = result.limbs[2]
+        regs[k].limbs[3] = result.limbs[3]
+    }
+    true
+}
+
+@inline(never)
+priv fn run_loop(mut f: Frame, start: u64, end: u64, gas: u64, depth: u64, mut trace: Trace) -> u64
+    needs { Tracer } fails { Fault }
+{
+    let h = f.stack.items.len()
+    let regs = [uint.U256.ZERO; 256]
+    let p = decode_loop(f.code, start, end, end, h, depth, mut regs)
+    if p.sp != 64 || p.steps.is_empty() || p.steps[p.steps.len() - 1].pc != end - 1 { return gas }
+    let copies = Vec.new<(u8, u8)>()
+    // Save sources that an earlier destination would overwrite.
+    for i in p.low..64 {
+        regs[i] = f.stack.items[h + i - 64]
+        let src = p.slots[i].to_u64()
+        if src < i && p.slots[src].to_u64() != src {
+            copies.push(((64 + i).to_u8(), p.slots[i]))
+            p.slots[i] = (64 + i).to_u8()
+        }
+    }
+    for i in p.low..64 {
+        if p.slots[i].to_u64() != i { copies.push((i.to_u8(), p.slots[i])) }
+    }
+    let left = gas
+    // Evaluation writes only temporaries until every branch agrees with the plan.
+    while left >= p.cost && evaluate(p.ops, mut regs) {
+        for step in p.steps {
+            Tracer.before(mut trace, Step { gas: left.wrapping_sub(step.gas), ..step }) catch { err => {
+                // A failed before hook exposes the stack just before that opcode.
+                let prefix = decode_loop(f.code, start, end, step.pc, h, depth, mut regs)
+                let _ = evaluate(prefix.ops, mut regs)
+                f.stack.items.truncate(h + p.low - 64)
+                for i in p.low..prefix.sp { f.stack.items.push(regs[prefix.slots[i].to_u64()]) }
+                fail err
+            } }
+        }
+        for (dst, src) in copies { regs[dst.to_u64()] = regs[src.to_u64()] }
+        left -= p.cost
+    }
+    for i in p.low..64 { f.stack.items[h + i - 64] = regs[i] }
+    left
+}

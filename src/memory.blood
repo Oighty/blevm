@@ -105,9 +105,33 @@ priv fn hash_bytes(data: [u8]) -> uint.U256 {
     uint.U256.from_be_bytes(keccak256(data))
 }
 
-priv fn keccak(mut f: Frame) fails { Fault } {
+priv struct PairHash {
+    a: uint.U256 = uint.U256.ZERO
+    b: uint.U256 = uint.U256.ZERO
+    digest: uint.U256 = uint.U256.ZERO
+}
+
+priv struct HashCache {
+    entries: [PairHash; 4] = [PairHash {}, PairHash {}, PairHash {}, PairHash {}]
+    count: u64 = 0
+}
+
+priv fn cached_hash(mut cache: HashCache, data: [u8]) -> uint.U256 {
+    if data.len() != 64 { return hash_bytes(data) }
+    let a = read_word(data, 0, 32)
+    let b = read_word(data, 32, 32)
+    for i in 0..std.num.min(cache.count, cache.entries.len()) {
+        if cache.entries[i].a == a && cache.entries[i].b == b { return cache.entries[i].digest }
+    }
+    let digest = hash_bytes(data)
+    cache.entries[cache.count % cache.entries.len()] = PairHash { a, b, digest }
+    cache.count += 1
+    digest
+}
+
+priv fn keccak(mut f: Frame, mut cache: HashCache) fails { Fault } {
     let area = pop_area(mut f)?
     spend(mut f, 30 + 6 * words(area.size))?
-    let digest = hash_bytes(f.memory[area.start..area.start + area.size])
+    let digest = cached_hash(mut cache, f.memory[area.start..area.start + area.size])
     f.stack.push(digest)?
 }

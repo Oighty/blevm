@@ -1,0 +1,145 @@
+namespace blevm
+
+priv fn countdown(n: u8, target: u8) -> Vec<u8> {
+    [0x60, n, 0x5b, 0x80, 0x15, 0x60, target, 0x57, 0x60, 1, 0x90, 3, 0x60, 2, 0x56, 0x5b, 0x58, 0x5a]
+}
+
+test "a guarded loop resumes at the exit PC and charges the final JUMPDEST" {
+    for gas in [508u64, 1000] {
+        let r = run_code(countdown(12, 15), gas)
+        assert r.exit == .Success && r.gas_left == gas - 508
+        assert r.stack == [word(0), word(16), word(gas - 508)]
+    }
+    let bad = run_code(countdown(12, 6), 1000)
+    assert bad.exit == .Exception(.BadJump) && bad.stack == [word(0)]
+    assert run_code(countdown(12, 255), 1000).exit == .Exception(.BadJump)
+    let payload = countdown(12, 19)
+    emit(mut payload, [0x60, 0x5b])
+    assert run_code(move payload, 1000).exit == .Exception(.BadJump)
+}
+
+test "loop gas exact, one short and mid-iteration preserve the diagnostic stack" {
+    let exact = run_code(countdown(12, 15), 3 + 9 * 40)
+    assert exact.exit == .Exception(.OutOfGas) && exact.stack == [word(3)]
+    let short = run_code(countdown(12, 15), 3 + 9 * 40 - 1)
+    assert short.exit == .Exception(.OutOfGas) && short.stack == [word(3), word(2)]
+    let mid = run_code(countdown(12, 15), 3 + 9 * 40 + 26)
+    assert mid.exit == .Exception(.OutOfGas) && mid.stack == [word(1), word(3)]
+}
+
+test "conditional back edge at EOF stops on a zero condition" {
+    let r = run_code([0x60, 12, 0x5b, 0x60, 1, 0x90, 3, 0x80, 0x60, 2, 0x57], 3 + 12 * 26)
+    assert r.exit == .Success && r.gas_left == 0 && r.stack == [word(0)]
+}
+
+test "near jump scans skip immediates, including truncated PUSH32" {
+    for width in 1..=32 {
+        let code: Vec<u8> = [0x60, 4, 0x56, 0x5f + width.to_u8(), 0x5b]
+        assert run_code(move code, 12).exit == .Exception(.BadJump)
+    }
+    for dest in [3u8, 34, 35, 67] {
+        let code: Vec<u8> = [0x60, dest, 0x56]
+        while code.len() < dest.to_u64() { code.push(0x00) }
+        code.push(0x5b)
+        assert run_code(code.clone(), 12).exit == .Success
+        assert run_code(move code, 11).exit == .Exception(.OutOfGas)
+    }
+    assert run_code([0x60, 4, 0x56, 0x60, 0x5b], 10).exit == .Exception(.OutOfGas)
+    assert run_code([0x60, 4, 0x56, 0x60, 0x5b], 11).exit == .Exception(.BadJump)
+    assert run_code([0x5f, 0x60, 255, 0x57], 15).exit == .Success
+    assert run_code([0x60, 1, 0x57], 12).exit == .Exception(.OutOfGas)
+    assert run_code([0x60, 1, 0x57], 13).exit == .Exception(.Underflow)
+}
+
+test "loop stack peaks at 1024 and faults at 1025" {
+    for height in [1023u64, 1024] {
+        let code = Vec.filled<u8>(height, 0x5f)
+        emit(mut code, [0x5b, 0x80, 0x50, 0x61, (height >> 8).to_u8(), height.to_u8(), 0x56])
+        let r = run_code(move code, 2 * height + 10 * 17)
+        assert r.stack.len() == height
+        if height == 1023 { assert r.exit == .Exception(.OutOfGas) }
+        else { assert r.exit == .Exception(.Overflow) }
+    }
+    assert run_code([0x5f, 0x5b, 0x50, 0x60, 1, 0x56], 1000).exit == .Exception(.Underflow)
+}
+
+test "PC loops, memory growth and changing stack height stay on the frame path" {
+    let pc = run_code([0x60, 96, 0x5b, 0x80, 0x15, 0x60, 14, 0x57, 0x58, 0x90, 3, 0x60, 2, 0x56, 0x5b], 492)
+    assert pc.exit == .Success && pc.gas_left == 0 && pc.stack == [word(0)]
+    let memory = run_code([0x5b, 0x59, 0x80, 0x52, 0x5f, 0x56], 10 * 22)
+    assert memory.exit == .Exception(.OutOfGas) && memory.memory.len() == 320
+    assert read_word(memory.memory, 288, 32) == word(288)
+    let shrinking = Vec.filled<u8>(9, 0x5f)
+    emit(mut shrinking, [0x5b, 0x50, 0x60, 9, 0x56])
+    assert run_code(move shrinking, 1000).exit == .Exception(.Underflow)
+    let growing = Vec.filled<u8>(1014, 0x5f)
+    emit(mut growing, [0x5b, 0x5f, 0x61, 3, 0xf6, 0x56])
+    let overflow = run_code(move growing, 3000)
+    assert overflow.exit == .Exception(.Overflow) && overflow.stack.len() == 1024
+}
+
+test "a child loop leaves the parent checkpoint and trace depth intact" {
+    let db = pair(invoke(.Call, 32, false), countdown(12, 6))
+    let r = run_pair(mut db)
+    assert r.exit == .Success && r.stack == [word(0)]
+    assert r.trace.exits[0] == (1, Exit.Exception(.BadJump))
+    assert r.trace.steps[100].depth == 1
+}
+
+priv layer InterruptAt(index: u64): Tracer needs { Tracer } {
+    fn before(mut trace: Trace, step: Step) fails { Fault } {
+        Tracer.before(mut trace, step)?
+        if trace.steps.len() == index + 1 { fail .Injected }
+    }
+
+    ..
+}
+
+test "every decoded step reports exact pc, gas, height and fault prefix" {
+    let db = journal.World {}
+    db.code.insert(word(16), countdown(12, 15))
+    let msg = Message { account: word(16) }
+    let complete = provide { Recording } { transact(mut db, Env {}, msg, 1000, []) }
+    assert complete.trace.steps.len() == 129
+    for i in 0..10 {
+        let index = 1 + 9 * 10 + i
+        let step = complete.trace.steps[index]
+        let first = complete.trace.steps[1 + i]
+        assert step == Step { gas: first.gas - 9 * 40, ..first }
+        let r = provide { Recording, InterruptAt(index) } { transact(mut db, Env {}, msg, 1000, []) }
+        assert r.exit == .Exception(.Injected)
+        assert r.trace.steps == complete.trace.steps.slice(0, index + 1)
+        let prefix = run_code(countdown(12, 15), 1000 - step.gas)
+        assert r.stack == prefix.stack && r.stack.len() == step.height
+    }
+}
+
+test "two-word hashes compare all input bytes and still charge every hit" {
+    let cache = HashCache {}
+    let bytes = Vec.filled<u8>(64, 0)
+    for i in 0..64 {
+        bytes[i] = 1
+        let expected = hash_bytes(bytes)
+        assert cached_hash(mut cache, bytes) == expected
+        assert cached_hash(mut cache, bytes) == expected
+        bytes[i] = 0
+    }
+    let code: Vec<u8> = [0x60, 64, 0x5f, 0x20, 0x60, 64, 0x5f, 0x20]
+    let ok = run_code(code.clone(), 100)
+    assert ok.exit == .Success && ok.gas_left == 0 && ok.stack == [hash_bytes(bytes), hash_bytes(bytes)]
+    let short = run_code(move code, 99)
+    assert short.exit == .Exception(.OutOfGas) && short.stack == [hash_bytes(bytes)]
+}
+
+test "a hash from a reverted child still charges parent memory expansion" {
+    let parent = invoke(.Call, 32, false)
+    emit(mut parent, [0x60, 64, 0x5f, 0x20, 0x60, 0xa5, 0x60, 63, 0x53, 0x60, 64, 0x5f, 0x20])
+    let db = pair(move parent, [0x60, 64, 0x5f, 0x20, 0x5f, 0x5f, 0xfd])
+    let r = run_pair(mut db)
+    let bytes = Vec.filled<u8>(64, 0)
+    let first = hash_bytes(bytes)
+    bytes[63] = 0xa5
+    assert r.exit == .Success && r.trace.exits[0] == (1, Exit.Revert)
+    assert r.gas_left == 200000 - 15 - 2600 - 57 - 53 - 9 - 47
+    assert r.memory == bytes && r.stack == [word(0), first, hash_bytes(bytes)]
+}

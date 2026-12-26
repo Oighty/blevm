@@ -13,6 +13,7 @@ priv fn lend(gas: u64, request: u64, paying: bool) -> Loan fails { Fault } {
 }
 
 priv struct CallBuffers {
+    hashes: HashCache = HashCache {}
     source: Option<uint.U256> = .None
     code: Vec<u8> = []
     jumps: Vec<u64> = []
