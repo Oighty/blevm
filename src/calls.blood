@@ -93,12 +93,13 @@ priv fn create_address(sender: uint.U256, sequence: u64) -> uint.U256 {
 }
 
 priv fn create2_address(sender: uint.U256, salt: uint.U256, init: [u8]) -> uint.U256 {
-    let data = std.bytes.Bytes.new()
-    data.push_byte(0xff)
+    // EIP-1014 fixes the outer preimage at 1 + 20 + 32 + 32 bytes.
+    let data = [0u8; 85]
+    data[0] = 0xff
     let account = sender.to_be_bytes()
-    data.push_bytes(account[12..])
-    data.push_bytes(salt.to_be_bytes())
-    data.push_bytes(std.crypto.keccak256(init))
+    let _ = std.slice.copy_bytes(mut data[1..21], account[12..])
+    let _ = std.slice.copy_bytes(mut data[21..53], salt.to_be_bytes())
+    let _ = std.slice.copy_bytes(mut data[53..], keccak256(init))
     address(hash_bytes(data))
 }
 

@@ -54,18 +54,20 @@ output  0x4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45
 
 | Case | blevm µs | evm2 µs | revm µs |
 |---|---:|---:|---:|
-| Fibonacci | 44.951 | 27.325 | 50.644 |
-| Factorial | 51.564 | 27.547 | 57.904 |
-| Snailtracer | 80,223.179 | 42,621.023 | 73,501.304 |
-| 1,000 value-bearing calls | 228.760 | 245.916 | 277.591 |
+| Fibonacci | 44.623 | 27.125 | 50.746 |
+| Factorial | 51.253 | 27.324 | 57.438 |
+| ERC-20 transfer | 7,259.509 | 6,565.528 | 7,702.050 |
+| Hash loop (10,000 KECCAK256) | 4,024.707 | 3,979.917 | 4,565.652 |
+| Snailtracer | 79,488.971 | 42,077.179 | 71,625.161 |
+| 1,000 value-bearing calls | 242.578 | 245.015 | 270.437 |
 
 The [full results](bench/results/current.json) include wall and compute Mgas/s, allocation and copy counts, and CPU times by round. Hardware instruction and cycle counters were unavailable on this host.
 
 Run a single case with Blood alone. The last argument sets the iteration count and disables warmup.
 
 ```sh
-blood build --release --opt 3 --lto thin -o /tmp/blevm-pr3
-/tmp/blevm-pr3 --bench bench/cases.json fibonacci-calldata 1
+blood build --release --opt 3 --lto thin -o /tmp/blevm-pr4
+/tmp/blevm-pr4 --bench bench/cases.json fibonacci-calldata 1
 ```
 
 ## What is proved?

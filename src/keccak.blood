@@ -1,0 +1,164 @@
+namespace blevm
+
+priv const KECCAK_RATE: u64 = 136
+
+// Keccak-f[1600] round constants in execution order.
+priv const KECCAK_RC: [u64; 24] = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+]
+
+// Lanes use x + 5*y order. Apply theta as each lane moves to its
+// rho/pi destination, then apply chi to the row and iota to lane 0.
+@inline(always)
+priv fn keccak_round(a: [u64; 25], mut next: [u64; 25], rc: u64) {
+    let c0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20]
+    let c1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21]
+    let c2 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22]
+    let c3 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23]
+    let c4 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24]
+    let d0 = c4 ^ c1.rotate_left(1)
+    let d1 = c0 ^ c2.rotate_left(1)
+    let d2 = c1 ^ c3.rotate_left(1)
+    let d3 = c2 ^ c4.rotate_left(1)
+    let d4 = c3 ^ c0.rotate_left(1)
+
+    let b0 = a[0] ^ d0
+    let b1 = (a[6] ^ d1).rotate_left(44)
+    let b2 = (a[12] ^ d2).rotate_left(43)
+    let b3 = (a[18] ^ d3).rotate_left(21)
+    let b4 = (a[24] ^ d4).rotate_left(14)
+    next[0] = b0 ^ ((~b1) & b2) ^ rc
+    next[1] = b1 ^ ((~b2) & b3)
+    next[2] = b2 ^ ((~b3) & b4)
+    next[3] = b3 ^ ((~b4) & b0)
+    next[4] = b4 ^ ((~b0) & b1)
+
+    let b5 = (a[3] ^ d3).rotate_left(28)
+    let b6 = (a[9] ^ d4).rotate_left(20)
+    let b7 = (a[10] ^ d0).rotate_left(3)
+    let b8 = (a[16] ^ d1).rotate_left(45)
+    let b9 = (a[22] ^ d2).rotate_left(61)
+    next[5] = b5 ^ ((~b6) & b7)
+    next[6] = b6 ^ ((~b7) & b8)
+    next[7] = b7 ^ ((~b8) & b9)
+    next[8] = b8 ^ ((~b9) & b5)
+    next[9] = b9 ^ ((~b5) & b6)
+
+    let b10 = (a[1] ^ d1).rotate_left(1)
+    let b11 = (a[7] ^ d2).rotate_left(6)
+    let b12 = (a[13] ^ d3).rotate_left(25)
+    let b13 = (a[19] ^ d4).rotate_left(8)
+    let b14 = (a[20] ^ d0).rotate_left(18)
+    next[10] = b10 ^ ((~b11) & b12)
+    next[11] = b11 ^ ((~b12) & b13)
+    next[12] = b12 ^ ((~b13) & b14)
+    next[13] = b13 ^ ((~b14) & b10)
+    next[14] = b14 ^ ((~b10) & b11)
+
+    let b15 = (a[4] ^ d4).rotate_left(27)
+    let b16 = (a[5] ^ d0).rotate_left(36)
+    let b17 = (a[11] ^ d1).rotate_left(10)
+    let b18 = (a[17] ^ d2).rotate_left(15)
+    let b19 = (a[23] ^ d3).rotate_left(56)
+    next[15] = b15 ^ ((~b16) & b17)
+    next[16] = b16 ^ ((~b17) & b18)
+    next[17] = b17 ^ ((~b18) & b19)
+    next[18] = b18 ^ ((~b19) & b15)
+    next[19] = b19 ^ ((~b15) & b16)
+
+    let b20 = (a[2] ^ d2).rotate_left(62)
+    let b21 = (a[8] ^ d3).rotate_left(55)
+    let b22 = (a[14] ^ d4).rotate_left(39)
+    let b23 = (a[15] ^ d0).rotate_left(41)
+    let b24 = (a[21] ^ d1).rotate_left(2)
+    next[20] = b20 ^ ((~b21) & b22)
+    next[21] = b21 ^ ((~b22) & b23)
+    next[22] = b22 ^ ((~b23) & b24)
+    next[23] = b23 ^ ((~b24) & b20)
+    next[24] = b24 ^ ((~b20) & b21)
+}
+
+// Keep the first and last rounds outside the loop. Inlining exposes the
+// zero lanes in a short input and lets LLVM discard unused final outputs.
+@inline(always)
+priv fn keccak_f1600(mut state: [u64; 25]) {
+    let odd = [0u64; 25]
+    let even = [0u64; 25]
+    keccak_round(state, mut odd, KECCAK_RC[0])
+    for i in 0..11u64 {
+        keccak_round(odd, mut even, KECCAK_RC[i * 2 + 1])
+        keccak_round(even, mut odd, KECCAK_RC[i * 2 + 2])
+    }
+    keccak_round(odd, mut state, KECCAK_RC[23])
+}
+
+// The exact 136-byte window lets LLVM unroll all 17 loads without per-lane checks.
+@inline(always)
+priv fn absorb_block(mut state: [u64; 25], block: [u8]) {
+    for i in 0..KECCAK_RATE / 8 {
+        state[i] ^= std.bytes.load_u64_le(block, i * 8)
+    }
+}
+
+// Absorb the last 0..135 bytes, including a fresh padding block for exact multiples.
+@inline(always)
+priv fn absorb_tail(mut state: [u64; 25], tail: [u8]) {
+    let n = tail.len()
+    let lanes = n / 8
+    for i in 0..lanes {
+        state[i] ^= std.bytes.load_u64_le(tail, i * 8)
+    }
+    // Start with the 0x01 suffix, then pack up to seven bytes below it.
+    // With 135 bytes the two padding bits share the last byte of lane 16.
+    let last = 1u64
+    let i = n
+    while i > lanes * 8 {
+        i -= 1
+        last = (last << 8) | tail[i].to_u64()
+    }
+    state[lanes] ^= last
+    state[16] ^= 0x8000000000000000
+}
+
+// Ethereum Keccak-256: 1088-bit rate, 512-bit capacity, original pad10*1.
+priv fn keccak256(data: [u8]) -> [u8; 32] {
+    let state = [0u64; 25]
+    let n = data.len()
+    // One or two EVM words. The suffix starts a fresh lane in both cases.
+    if n == 32 || n == 64 {
+        for i in 0..4u64 { state[i] = std.bytes.load_u64_le(data, i * 8) }
+        if n == 64 {
+            for i in 4..8u64 { state[i] = std.bytes.load_u64_le(data, i * 8) }
+            state[8] = 1
+        } else {
+            state[4] = 1
+        }
+        state[16] = 0x8000000000000000
+        return finish_keccak(mut state)
+    }
+
+    let blocks = n / KECCAK_RATE
+    for i in 0..blocks {
+        let at = i * KECCAK_RATE
+        absorb_block(mut state, data[at..at + KECCAK_RATE])
+        keccak_f1600(mut state)
+    }
+    absorb_tail(mut state, data[blocks * KECCAK_RATE..])
+    finish_keccak(mut state)
+}
+
+@inline(always)
+priv fn finish_keccak(mut state: [u64; 25]) -> [u8; 32] {
+    keccak_f1600(mut state)
+    let digest = [0u8; 32]
+    std.bytes.store_u64_le_slice(mut digest, 0, state[0])
+    std.bytes.store_u64_le_slice(mut digest, 8, state[1])
+    std.bytes.store_u64_le_slice(mut digest, 16, state[2])
+    std.bytes.store_u64_le_slice(mut digest, 24, state[3])
+    digest
+}

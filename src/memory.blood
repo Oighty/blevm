@@ -102,7 +102,7 @@ priv fn memory_op(mut f: Frame, op: u8) fails { Fault } {
 }
 
 priv fn hash_bytes(data: [u8]) -> uint.U256 {
-    uint.U256.from_be_bytes(std.crypto.keccak256(data))
+    uint.U256.from_be_bytes(keccak256(data))
 }
 
 priv fn keccak(mut f: Frame) fails { Fault } {
