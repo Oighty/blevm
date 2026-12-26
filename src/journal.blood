@@ -48,6 +48,7 @@ pub struct Delta {
     priv deleted: Set<uint.U256> = []
     priv storage: Map<Slot, uint.U256> = []
     priv transient: Map<Slot, uint.U256> = []
+    priv precompiles_warm: bool = false
     priv accounts: Set<uint.U256> = []
     priv slots: Set<Slot> = []
     priv logs: Vec<LogSpan> = []
@@ -57,7 +58,7 @@ pub struct Delta {
     priv refund: i64 = 0
 }
 
-pub fn Delta.new() -> Delta { Delta { accounts: Set.with_capacity<uint.U256>(14) } }
+pub fn Delta.new() -> Delta { Delta { accounts: Set.with_capacity<uint.U256>(4) } }
 
 pub linear struct JournalCheckpoint {
     priv depth: u64
@@ -177,8 +178,15 @@ pub fn Delta.log(d: Delta, i: u64) -> Log {
     Log { emitter: span.emitter, topics: d.topics[start..span.topic_end], data: d.data[offset..span.data_end] }
 }
 
+/// Cancun starts with addresses 1 through 10 warm, outside any checkpoint.
+pub fn Delta.warm_precompiles(mut d: Delta) { d.precompiles_warm = true }
+
 /// True on the first access in the current transaction and journal scope.
 pub fn Delta.touch(mut d: Delta, k: uint.U256) -> bool {
+    if d.precompiles_warm {
+        let n = k.to_u64_saturating()
+        if n >= 1 && n <= 10 { return false }
+    }
     if !d.accounts.insert(k) { return false }
     if d.depth > 0 { d.undo.push(.AccountAccess(k)) }
     true

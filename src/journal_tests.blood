@@ -63,3 +63,15 @@ test "repeated stores preserve nested rollback and reused journal roots" {
     journal.revert(mut d, move second)
     assert d.storage.lookup(slot) == .Some(word(2)) && d.refund == 30
 }
+
+test "Cancun precompile warmth uses the full address and survives rollback" {
+    let d = journal.Delta.new()
+    d.warm_precompiles()
+    let root = journal.begin(mut d)
+    for n in 1..=10 { assert !d.touch(word(n)) }
+    assert d.touch(word(0)) && d.touch(word(11))
+    assert d.touch(word(1).shl(64).bit_or(word(1)))
+    journal.revert(mut d, move root)
+    assert !d.touch(word(10))
+    assert d.touch(word(11))
+}

@@ -44,7 +44,11 @@
 - Use wrapping arithmetic only for EVM word operations and bounded index calculations. The bytecode scan and PUSH advances move by at most 33 bytes in an addressable vector. Shuffle depths come from the low four bits and the height check precedes subtraction. Gas and memory charges retain their checks.
 - For two single-limb operands, use a widening product or unsigned division and remainder. Signed operations reduce the magnitudes and reapply the sign. Large inputs use the vendored `uint` implementation. Legacy Keccak stays in Blood's standard library.
 - Keep one set of child buffers per execution. Reuse the host code and jump map only for the same code address, including on delegated calls. A deployment in the overlay takes precedence. Initcode and deployed overlay code never enter the cache. Reset input, memory and stack lengths before reuse. Each child still enters the normal linear checkpoint protocol.
-- [BENCHMARKS.md](BENCHMARKS.md) records the build flags, profile evidence, counter changes and timing spread.
+- Pass constant opcodes to the inlined arithmetic helper for ADD, MUL, SUB, SDIV, SLT, EQ, ISZERO, AND and OR, so its gas and operation matches fold to one operation each. Other arithmetic opcodes share the guarded fallback. PUSH0 pushes zero directly, and PUSH1/PUSH2 have their own dispatch case.
+- SWAP borrows the live stack as a mutable slice and swaps in place after the existing height check.
+- Build the JUMPDEST map by scanning 32 bytes at a time with SIMD comparisons for PUSH1..32 and JUMPDEST, clearing candidates that fall inside an earlier PUSH immediate. The tail stays scalar.
+- Treat precompiles 1 through 10 as warm through a flag and a full-width address check instead of inserting them into the warm-account set at startup. The flag sits outside every checkpoint, so rollback keeps them warm.
+- The benchmark runners read process CPU time (`CLOCK_PROCESS_CPUTIME_ID`) around the same span as each wall sample and subtract a calibrated empty-interval cost. [BENCHMARKS.md](BENCHMARKS.md) records the build flags, profile evidence and timing spread.
 
 ## Evidence and tooling
 

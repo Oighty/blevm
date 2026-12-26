@@ -17,13 +17,6 @@ priv fn arithmetic(mut f: Frame, op: u8, mut gas: u64) fails { Fault } {
         return
     }
     let i = operands(mut f.stack, 2)?
-    if op == 0x01 || op == 0x03 {
-        let a = f.stack.items[h - 1]
-        let b = f.stack.items[i]
-        f.stack.items[i] = if op == 0x01 { binary(0x01, a, b) } else { binary(0x03, a, b) }
-        f.stack.items.truncate(h - 1)
-        return
-    }
     let a = f.stack.items[h - 1]
     let b = f.stack.items[i]
     if op == 0x0a {
@@ -107,11 +100,9 @@ priv fn jump(mut f: Frame, conditional: bool, mut pc: u64) fails { Fault } {
 }
 
 @inline(always)
-@overflow(wrap)
 priv fn push_immediate(mut f: Frame, op: u8, mut pc: u64) fails { Fault } {
     let width = op.to_u64() - 0x5f
-    let value = if width == 0 { uint.U256.ZERO }
-        else if width == 1 && pc < f.code.len() { word(f.code[pc].to_u64()) }
+    let value = if width == 1 && pc < f.code.len() { word(f.code[pc].to_u64()) }
         else if width == 2 && pc + 1 < f.code.len() { word(std.bytes.load_u16_be(f.code, pc).to_u64()) }
         else { read_word(f.code, pc, width) }
     pc += width
@@ -128,33 +119,60 @@ priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut 
         let op = f.code[pc]
         Tracer.before(mut trace, Step { depth, pc, op, gas, height: f.stack.items.len() })?
         pc += 1
-        if op >= 0x5f && op <= 0x9f {
-            if op >= 0x80 {
-                gas = remaining(gas, 3)?
-                f.stack.shuffle(op)?
-            } else {
-                gas = remaining(gas, if op == 0x5f { 2 } else { 3 })?
-                push_immediate(mut f, op, mut pc)?
+        // Give the common word operations constant opcodes so the inlined
+        // gas and arithmetic matches reduce to a single operation each.
+        if op < 0x20 && op != 0 {
+            match op {
+                0x01 => arithmetic(mut f, 0x01, mut gas)?,
+                0x02 => arithmetic(mut f, 0x02, mut gas)?,
+                0x03 => arithmetic(mut f, 0x03, mut gas)?,
+                0x05 => arithmetic(mut f, 0x05, mut gas)?,
+                0x12 => arithmetic(mut f, 0x12, mut gas)?,
+                0x14 => arithmetic(mut f, 0x14, mut gas)?,
+                0x15 => arithmetic(mut f, 0x15, mut gas)?,
+                0x16 => arithmetic(mut f, 0x16, mut gas)?,
+                0x17 => arithmetic(mut f, 0x17, mut gas)?,
+                x if x <= 0x0b || (x >= 0x10 && x <= 0x1d) => arithmetic(mut f, op, mut gas)?,
+                _ => fail .InvalidOpcode(op),
             }
             continue
         }
-        if (op > 0 && op <= 0x0b) || (op >= 0x10 && op <= 0x1d) {
-            arithmetic(mut f, op, mut gas)?
-            continue
-        }
-        if op == 0x56 || op == 0x57 {
-            gas = remaining(gas, if op == 0x57 { 10 } else { 8 })?
-            jump(mut f, op == 0x57, mut pc)?
-            continue
-        }
-        if op == 0x5b {
-            gas = remaining(gas, 1)?
-            continue
-        }
-        if op == 0x50 {
-            gas = remaining(gas, 2)?
-            f.stack.items.truncate(next_height(f.stack.items.len(), 1, 0)?)
-            continue
+        match op {
+            0x5f => {
+                gas = remaining(gas, 2)?
+                f.stack.push(uint.U256.ZERO)?
+                continue
+            },
+            0x60 | 0x61 => {
+                gas = remaining(gas, 3)?
+                push_immediate(mut f, op, mut pc)?
+                continue
+            },
+            0x56 | 0x57 => {
+                gas = remaining(gas, if op == 0x57 { 10 } else { 8 })?
+                jump(mut f, op == 0x57, mut pc)?
+                continue
+            },
+            0x5b => {
+                gas = remaining(gas, 1)?
+                continue
+            },
+            0x50 => {
+                gas = remaining(gas, 2)?
+                f.stack.items.truncate(next_height(f.stack.items.len(), 1, 0)?)
+                continue
+            },
+            x if x >= 0x80 && x <= 0x9f => {
+                gas = remaining(gas, 3)?
+                f.stack.shuffle(op)?
+                continue
+            },
+            x if x >= 0x62 && x <= 0x7f => {
+                gas = remaining(gas, 3)?
+                push_immediate(mut f, op, mut pc)?
+                continue
+            },
+            _ => {},
         }
         f.pc = pc
         f.gas = gas

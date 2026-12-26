@@ -53,7 +53,35 @@ struct BenchResult {
     median_ns: u64,
     min_ns: u64,
     max_ns: u64,
+    cpu_ns_raw: u64,
+    cpu_overhead_ns: u64,
+    cpu_ns_total: u64,
+    cpu_ns_per_iter: u64,
     samples_ns: Vec<u64>,
+}
+
+fn process_cpu_ns() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: ts is a writable timespec for the duration of the call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) } != 0 {
+        panic!("process CPU clock: {}", std::io::Error::last_os_error());
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+// Measure the empty interval, including the same two wall clock reads.
+// Only the part of the CPU clock calls between their timestamps contributes.
+fn cpu_overhead_ns() -> u64 {
+    let mut costs = [0; 1001];
+    for cost in &mut costs {
+        let start = process_cpu_ns();
+        let t0 = Instant::now();
+        let elapsed = t0.elapsed().as_nanos() as u64;
+        *cost = process_cpu_ns() - start;
+        black_box(elapsed);
+    }
+    costs.sort_unstable();
+    costs[costs.len() / 2]
 }
 
 fn parse_hex_bytes(s: &str) -> Vec<u8> {
@@ -152,20 +180,25 @@ fn run_evm2(case: &BenchCase, iters_override: Option<usize>) -> BenchResult {
         let mut evm: Evm<'static, BaseEvmTypes> =
             Evm::new(spec, block, ethereum_tx_registry(spec), base_db.clone(), Precompiles::base(spec));
         let res = evm.transact(&tx).unwrap().commit();
-        black_box(res);
+        let _ = black_box(res);
     }
 
     let mut samples = Vec::with_capacity(iters);
     let mut last_res = None;
+    let cpu_overhead_ns = cpu_overhead_ns();
+    let mut cpu_ns_raw = 0;
     for _ in 0..iters {
         let mut evm: Evm<'static, BaseEvmTypes> =
             Evm::new(spec, block, ethereum_tx_registry(spec), base_db.clone(), Precompiles::base(spec));
+        let cpu_start = process_cpu_ns();
         let t0 = Instant::now();
         let res = evm.transact(&tx).unwrap().commit();
         let elapsed = t0.elapsed().as_nanos() as u64;
+        cpu_ns_raw += process_cpu_ns() - cpu_start;
         samples.push(elapsed);
         last_res = Some(black_box(res));
     }
+    let cpu_ns_total = cpu_ns_raw.saturating_sub(cpu_overhead_ns * iters as u64);
 
     let res = last_res.unwrap();
     let (median_ns, min_ns, max_ns) = stats(&samples);
@@ -183,6 +216,10 @@ fn run_evm2(case: &BenchCase, iters_override: Option<usize>) -> BenchResult {
         median_ns,
         min_ns,
         max_ns,
+        cpu_ns_raw,
+        cpu_overhead_ns,
+        cpu_ns_total,
+        cpu_ns_per_iter: cpu_ns_total / iters as u64,
         samples_ns: samples,
     }
 }
@@ -259,18 +296,23 @@ fn run_revm(case: &BenchCase, iters_override: Option<usize>) -> BenchResult {
 
     let mut samples = Vec::with_capacity(iters);
     let mut last_res = None;
+    let cpu_overhead_ns = cpu_overhead_ns();
+    let mut cpu_ns_raw = 0;
     for _ in 0..iters {
         let mut evm = Context::mainnet()
             .with_cfg(cfg.clone())
             .with_block(block.clone())
             .with_db(base_db.clone())
             .build_mainnet();
+        let cpu_start = process_cpu_ns();
         let t0 = Instant::now();
         let res = evm.transact_one(tx.clone()).unwrap();
         let elapsed = t0.elapsed().as_nanos() as u64;
+        cpu_ns_raw += process_cpu_ns() - cpu_start;
         samples.push(elapsed);
         last_res = Some(black_box(res));
     }
+    let cpu_ns_total = cpu_ns_raw.saturating_sub(cpu_overhead_ns * iters as u64);
 
     let (median_ns, min_ns, max_ns) = stats(&samples);
     let (exit, exec_gas, tx_gas, ret_hex) = match last_res.unwrap() {
@@ -315,6 +357,10 @@ fn run_revm(case: &BenchCase, iters_override: Option<usize>) -> BenchResult {
         median_ns,
         min_ns,
         max_ns,
+        cpu_ns_raw,
+        cpu_overhead_ns,
+        cpu_ns_total,
+        cpu_ns_per_iter: cpu_ns_total / iters as u64,
         samples_ns: samples,
     }
 }
