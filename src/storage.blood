@@ -50,8 +50,8 @@ priv fn log_op(mut f: Frame, mut d: journal.Delta, count: u64) fails { Fault } {
     writable(f.msg)?
     let area = pop_area(mut f)?
     spend(mut f, 375 + count * 375 + area.size * 8)?
-    let topics: Vec<uint.U256> = []
-    for _ in 0..count { topics.push(f.stack.pop()?) }
-    let data = f.memory.slice(area.start, area.start + area.size)
-    d.emit_log(journal.Log { emitter: f.msg.account, topics, data })
+    let h = f.stack.items.len()
+    let start = operands(mut f.stack, count)?
+    d.emit_log(f.msg.account, f.stack.items[start..h], f.memory[area.start..area.start + area.size])
+    f.stack.items.truncate(start)
 }

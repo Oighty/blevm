@@ -157,3 +157,26 @@ test "a failing storage host unwinds a child after an earlier accepted write" {
     assert r.exit == .Success && r.stack == [word(0)]
     assert r.changes.storage.is_empty() && r.changes.slots.is_empty()
 }
+
+test "sibling calls start with fresh stack, memory and calldata on a code cache hit" {
+    let parent: Vec<u8> = [0x60, 42, 0x5f, 0x53]
+    for n in [1u8, 0] {
+        emit(mut parent, [0x60, 2, 0x60, 1, 0x60, n, 0x5f, 0x5f, 0x60, 32, 0x5a, 0xf1])
+    }
+    let child: Vec<u8> = [
+        0x60, 3, 0x56, 0x5b, 0x60, 0x77, 0x5f, 0x51, 0x5f, 0x35, 0x5f, 0x52,
+        0x5f, 0x1a, 0x60, 1, 0x53, 0x60, 2, 0x5f, 0xf3,
+    ]
+    let db = pair(move parent, move child)
+    let r = run_pair(mut db)
+    assert r.stack == [word(1), word(1)]
+    assert r.memory.slice(0, 3) == [42u8, 0, 0]
+    let starts: u64 = 0
+    for step in r.trace.steps {
+        if step.depth == 1 && step.pc == 0 {
+            assert step.height == 0
+            starts += 1
+        }
+    }
+    assert starts == 2
+}

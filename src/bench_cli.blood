@@ -1,0 +1,239 @@
+namespace blevm
+
+@derive(std.Json)
+priv struct BenchEnvSpec {
+    coinbase: str
+    timestamp: str
+    number: str
+    gas_limit: str
+    base_fee: str
+}
+
+@derive(std.Json)
+priv struct BenchPreAccount {
+    address: str
+    balance: str
+    nonce: str
+    code: str
+    storage: Vec<Vec<str>>
+}
+
+@derive(std.Json)
+priv struct BenchCaseSpec {
+    name: str
+    iters: u64
+    warmup: u64
+    env: BenchEnvSpec
+    sender: str
+    to: str
+    value: str
+    gas_limit: str
+    data: str
+    pre: Vec<BenchPreAccount>
+}
+
+@derive(std.Json)
+priv struct BenchManifest {
+    cases: Vec<BenchCaseSpec>
+}
+
+@derive(std.Json)
+priv struct BenchResultOut {
+    engine: str
+    name: str
+    exit: str
+    execution_gas_used: u64
+    tx_gas_used: u64
+    intrinsic_gas: u64
+    return_hex: str
+    iters: u64
+    median_ns: u64
+    min_ns: u64
+    max_ns: u64
+    heap_allocs_per_iter: u64
+    buffer_copies_per_iter: u64
+    samples_ns: Vec<u64>
+}
+
+priv fn strip_0x(s: str) -> str {
+    if s.starts_with("0x") || s.starts_with("0X") { s[2..].clone() } else { s.clone() }
+}
+
+priv fn parse_hex_vec(s: str) -> Vec<u8> fails { std.Malformed } {
+    let raw = strip_0x(s)
+    if raw.is_empty() { return Vec.new<u8>() }
+    let padded = if raw.len() % 2 == 1 { "0$raw" } else { raw }
+    std.enc.hex_decode_vec(padded)?
+}
+
+priv fn parse_hex_u256(s: str) -> uint.U256 fails { std.Malformed } {
+    let bytes = parse_hex_vec(s)?
+    let out = uint.U256.ZERO
+    let i: u64 = 0
+    while i < bytes.len() {
+        out = out.shl(8).bit_or(word(bytes[i].to_u64()))
+        i += 1
+    }
+    out
+}
+
+priv fn parse_hex_u64(s: str) -> u64 fails { std.Malformed } {
+    parse_hex_u256(s)?.to_u64_saturating()
+}
+
+priv fn intrinsic_gas(data: [u8]) -> u64 {
+    let gas: u64 = 21_000
+    for b in data {
+        gas += if b == 0 { 4 } else { 16 }
+    }
+    gas
+}
+
+priv fn exit_label(exit: Exit) -> str {
+    match exit {
+        .Success => "Success",
+        .Revert => "Revert",
+        .Exception(_) => "Halt",
+    }
+}
+
+priv fn run_case(spec: BenchCaseSpec, iters_override: Option<u64>) -> BenchResultOut needs { Tracer } fails { std.Malformed } {
+    let db = journal.World {}
+    for acc in spec.pre {
+        let addr = address(parse_hex_u256(acc.address)?)
+        db.balances.insert(addr, parse_hex_u256(acc.balance)?)
+        db.nonces.insert(addr, parse_hex_u64(acc.nonce)?)
+        let code = parse_hex_vec(acc.code)?
+        if !code.is_empty() {
+            db.code.insert(addr, move code)
+        }
+        for pair in acc.storage {
+            if pair.len() == 2 {
+                let k = parse_hex_u256(pair[0])?
+                let v = parse_hex_u256(pair[1])?
+                db.storage.insert(journal.Slot { account: addr, key: k }, v)
+            }
+        }
+    }
+
+    let sender = address(parse_hex_u256(spec.sender)?)
+    let target = address(parse_hex_u256(spec.to)?)
+    let val = parse_hex_u256(spec.value)?
+    let tx_gas_limit = parse_hex_u64(spec.gas_limit)?
+    let input = parse_hex_vec(spec.data)?
+    let intr = intrinsic_gas(input)
+    let frame_gas = if tx_gas_limit > intr { tx_gas_limit - intr } else { 0 }
+
+    let env = Env {
+        origin: sender,
+        gas_price: uint.U256.ZERO,
+        coinbase: address(parse_hex_u256(spec.env.coinbase)?),
+        timestamp: parse_hex_u64(spec.env.timestamp)?,
+        number: parse_hex_u64(spec.env.number)?,
+        gas_limit: parse_hex_u64(spec.env.gas_limit)?,
+        base_fee: parse_hex_u256(spec.env.base_fee)?,
+    }
+    let msg = Message { account: target, caller: sender, value: val }
+
+    let iters = iters_override ?? spec.iters
+    let warmup = if iters_override.is_some() { 0 } else { spec.warmup }
+
+    let w: u64 = 0
+    while w < warmup {
+        let r = provide { InMemory(db) } { execute(env, msg, frame_gas, input.clone()) }
+        let _ = r.gas_left.black_box()
+        w += 1
+    }
+
+    let samples = Vec.with_capacity<u64>(iters)
+    let last_exit = Exit.Success
+    let last_gas_left: u64 = 0
+    let last_output = Vec.new<u8>()
+    let total_allocs: u64 = 0
+    let total_copies: u64 = 0
+
+    let it: u64 = 0
+    while it < iters {
+        let call_input = input.clone()
+        let a0 = std.perf.heap_allocs()
+        let c0 = std.perf.buffer_copies()
+        let t0 = std.perf.now_ns()
+        let r = provide { InMemory(db) } { execute(env, msg, frame_gas, move call_input) }
+        let t1 = std.perf.now_ns()
+        let a1 = std.perf.heap_allocs()
+        let c1 = std.perf.buffer_copies()
+        let _ = r.gas_left.black_box()
+        samples.push(t1 - t0)
+        total_allocs += a1 - a0
+        total_copies += c1 - c0
+        last_exit = r.exit
+        last_gas_left = r.gas_left
+        last_output = r.output
+        it += 1
+    }
+
+    let sorted = samples.clone()
+    sorted.sort()
+    let min_ns = sorted[0]
+    let max_ns = sorted[sorted.len() - 1]
+    let median_ns = sorted[sorted.len() / 2]
+    let exec_gas = frame_gas - last_gas_left
+    let hex = std.enc.hex_str(last_output)
+    let ret_hex = "0x$hex"
+
+    BenchResultOut {
+        engine: "blevm",
+        name: spec.name.clone(),
+        exit: exit_label(last_exit),
+        execution_gas_used: exec_gas,
+        tx_gas_used: exec_gas + intr,
+        intrinsic_gas: intr,
+        return_hex: ret_hex,
+        iters,
+        median_ns,
+        min_ns,
+        max_ns,
+        heap_allocs_per_iter: total_allocs / iters,
+        buffer_copies_per_iter: total_copies / iters,
+        samples_ns: samples,
+    }
+}
+
+priv fn run_bench_cli(args: Vec<str>) -> u8 needs { Tracer, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("Usage: blevm --bench <cases.json> [case_name|all] [iters]")
+        return 2
+    }
+    let path = args[1]
+    let raw = std.sys.Fs.read_text(path) catch { _ => {
+        std.sys.Stdio.eprintln("failed to read $path")
+        return 2
+    } }
+    let manifest = std.json.decode<BenchManifest>(raw) catch { err => {
+        std.sys.Stdio.eprintln("failed to parse manifest: $err")
+        return 2
+    } }
+    let filter: Option<str> = if args.len() >= 3 && args[2] != "all" { .Some(args[2].clone()) } else { .None }
+    let iters_override: Option<u64> = if args.len() >= 4 {
+        let it_arg = args[3]
+        let n = std.num.parse_u64(it_arg) catch { _ => {
+            std.sys.Stdio.eprintln("invalid iters: $it_arg")
+            return 2
+        } }
+        .Some(n)
+    } else { .None }
+
+    let results = Vec.new<BenchResultOut>()
+    for spec in manifest.cases {
+        if filter is .Some(want) && spec.name != want { continue }
+        let cname = spec.name
+        let out = run_case(spec, iters_override) catch { err => {
+            std.sys.Stdio.eprintln("bad fixture $cname: $err")
+            return 2
+        } }
+        results.push(move out)
+    }
+    let encoded = std.json.encode(results)
+    std.sys.Stdio.write_out("$encoded\n")?
+    0
+}

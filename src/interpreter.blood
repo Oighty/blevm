@@ -1,22 +1,46 @@
 namespace blevm
 
-priv fn arithmetic(mut f: Frame, op: u8) fails { Fault } {
+@inline(always)
+priv fn arithmetic(mut f: Frame, op: u8, mut gas: u64) fails { Fault } {
     let cost: u64 = match op {
         0x02 | 0x04 | 0x05 | 0x06 | 0x07 | 0x0b => 5,
         0x08 | 0x09 => 8,
         0x0a => 10,
         _ => 3,
     }
-    spend(mut f, cost)?
-    let a = f.stack.pop()?
-    if op == 0x15 { return f.stack.push(flag(a.is_zero()))? }
-    if op == 0x19 { return f.stack.push(a.bit_not())? }
-    let b = f.stack.pop()?
-    if op == 0x0a { spend(mut f, 50 * b.byte_len())? }
-    let result = if op == 0x08 || op == 0x09 {
-        modular(op, a, b, f.stack.pop()?)
-    } else { binary(op, a, b)? }
-    f.stack.push(result)?
+    gas = remaining(gas, cost)?
+    let h = f.stack.items.len()
+    if op == 0x15 || op == 0x19 {
+        let i = next_height(h, 1, 0)?
+        let a = f.stack.items[i]
+        f.stack.items[i] = if op == 0x15 { flag(a.is_zero()) } else { a.bit_not() }
+        return
+    }
+    let i = operands(mut f.stack, 2)?
+    if op == 0x01 || op == 0x03 {
+        let a = f.stack.items[h - 1]
+        let b = f.stack.items[i]
+        f.stack.items[i] = if op == 0x01 { binary(0x01, a, b) } else { binary(0x03, a, b) }
+        f.stack.items.truncate(h - 1)
+        return
+    }
+    let a = f.stack.items[h - 1]
+    let b = f.stack.items[i]
+    if op == 0x0a {
+        gas = remaining(gas, 50 * b.byte_len()) catch { err => {
+            f.stack.items.truncate(i)
+            fail err
+        } }
+    }
+    if op == 0x08 || op == 0x09 {
+        let j = operands(mut f.stack, 3)?
+        let modulus = f.stack.items[j]
+        f.stack.items[j] = modular(op, a, b, modulus)
+        f.stack.items.truncate(i)
+    } else {
+        f.stack.items[i] = binary(op, a, b)
+        f.stack.items.truncate(h - 1)
+    }
 }
 
 priv fn environment(mut f: Frame, mut d: journal.Delta, env: Env, op: u8) needs { Host } fails { Fault } {
@@ -68,50 +92,83 @@ priv fn environment(mut f: Frame, mut d: journal.Delta, env: Env, op: u8) needs 
     f.stack.push(val)?
 }
 
-priv fn jump(mut f: Frame, conditional: bool) fails { Fault } {
-    spend(mut f, if conditional { 10 } else { 8 })?
-    let dest = f.stack.pop()?.to_u64_saturating()
-    if conditional && f.stack.pop()?.is_zero() { return }
-    if dest >= f.jumps.len() || !f.jumps[dest] { fail .BadJump }
-    f.pc = dest
+@inline(always)
+priv fn jump(mut f: Frame, conditional: bool, mut pc: u64) fails { Fault } {
+    let h = f.stack.items.len()
+    let i = operands(mut f.stack, if conditional { 2 } else { 1 })?
+    let dest = f.stack.items[h - 1].to_u64_saturating()
+    let taken = !conditional || !f.stack.items[i].is_zero()
+    f.stack.items.truncate(i)
+    if !taken { return }
+    if dest >= f.code.len() { fail .BadJump }
+    if f.jumps.is_empty() { f.jumps = jump_map(f.code) }
+    if (f.jumps[dest / 64] & (1u64 << (dest % 64))) == 0 { fail .BadJump }
+    pc = dest
 }
 
-priv fn stack_op(mut f: Frame, op: u8) fails { Fault } {
-    spend(mut f, if op == 0x5f { 2 } else { 3 })?
-    if op >= 0x80 { return f.stack.shuffle(op)? }
+@inline(always)
+@overflow(wrap)
+priv fn push_immediate(mut f: Frame, op: u8, mut pc: u64) fails { Fault } {
     let width = op.to_u64() - 0x5f
-    let value = read_word(f.code, f.pc, width)
-    f.pc += width
+    let value = if width == 0 { uint.U256.ZERO }
+        else if width == 1 && pc < f.code.len() { word(f.code[pc].to_u64()) }
+        else if width == 2 && pc + 1 < f.code.len() { word(std.bytes.load_u16_be(f.code, pc).to_u64()) }
+        else { read_word(f.code, pc, width) }
+    pc += width
     f.stack.push(value)?
 }
 
 /// Continue until a halt or the next child frame. Falling off code is STOP.
-priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut trace: Trace) -> Option<Frame>
+priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut trace: Trace, mut spare: CallBuffers) -> Option<Frame>
     needs { Host, Tracer } fails { Fault }
 {
-    while f.pc < f.code.len() {
-        let op = f.code[f.pc]
-        Tracer.before(mut trace, Step { depth, pc: f.pc, op, gas: f.gas, height: f.stack.items.len() })?
-        f.pc += 1
+    let pc = f.pc
+    let gas = f.gas
+    while pc < f.code.len() {
+        let op = f.code[pc]
+        Tracer.before(mut trace, Step { depth, pc, op, gas, height: f.stack.items.len() })?
+        pc += 1
+        if op >= 0x5f && op <= 0x9f {
+            if op >= 0x80 {
+                gas = remaining(gas, 3)?
+                f.stack.shuffle(op)?
+            } else {
+                gas = remaining(gas, if op == 0x5f { 2 } else { 3 })?
+                push_immediate(mut f, op, mut pc)?
+            }
+            continue
+        }
+        if (op > 0 && op <= 0x0b) || (op >= 0x10 && op <= 0x1d) {
+            arithmetic(mut f, op, mut gas)?
+            continue
+        }
+        if op == 0x56 || op == 0x57 {
+            gas = remaining(gas, if op == 0x57 { 10 } else { 8 })?
+            jump(mut f, op == 0x57, mut pc)?
+            continue
+        }
+        if op == 0x5b {
+            gas = remaining(gas, 1)?
+            continue
+        }
+        if op == 0x50 {
+            gas = remaining(gas, 2)?
+            f.stack.items.truncate(next_height(f.stack.items.len(), 1, 0)?)
+            continue
+        }
+        f.pc = pc
+        f.gas = gas
         match op {
             0x00 => break,
-            x if x <= 0x0b || (x >= 0x10 && x <= 0x1d) => arithmetic(mut f, op)?,
             0x20 => keccak(mut f)?,
             0x37 | 0x39 | 0x3e | 0x5e => copy_data(mut f, op)?,
             0x3b | 0x3c | 0x3f => external_code(mut f, mut d, op)?,
             x if (x >= 0x30 && x <= 0x4a) || (x >= 0x58 && x <= 0x5a) => environment(mut f, mut d, env, op)?,
-            0x50 => {
-                spend(mut f, 2)?
-                let _ = f.stack.pop()?
-            },
             0x51 | 0x52 | 0x53 => memory_op(mut f, op)?,
             0x54 | 0x55 | 0x5c | 0x5d => storage_op(mut f, mut d, op)?,
-            0x56 | 0x57 => jump(mut f, op == 0x57)?,
-            0x5b => spend(mut f, 1)?,
-            x if x >= 0x5f && x <= 0x9f => stack_op(mut f, op)?,
             x if x >= 0xa0 && x <= 0xa4 => log_op(mut f, mut d, op.to_u64() - 0xa0)?,
             0xf1 | 0xf2 | 0xf4 | 0xfa => {
-                if prepare_call(mut f, mut d, depth, op)? is .Some(child) { return .Some(child) }
+                if prepare_call(mut f, mut d, depth, op, mut spare)? is .Some(child) { return .Some(child) }
             },
             0xf0 | 0xf5 => {
                 if prepare_create(mut f, mut d, depth, op == 0xf5)? is .Some(child) { return .Some(child) }
@@ -124,11 +181,14 @@ priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut 
             },
             0xff => {
                 selfdestruct(mut f, mut d)?
-                break
+                return .None
             },
             _ => fail .InvalidOpcode(op),
         }
+        gas = f.gas
     }
+    f.gas = gas
+    f.pc = pc
     f.halt = .Success
     .None
 }

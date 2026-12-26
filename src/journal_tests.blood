@@ -30,3 +30,36 @@ test "a transient write followed by an erasing write is still a static violation
     journal.revert(mut d, move mark)
     assert trace.static_violation && d.transient.is_empty()
 }
+
+test "log rollback restores both payload cursors before the next append" {
+    let d = journal.Delta.new()
+    let root = journal.begin(mut d)
+    d.emit_log(word(1), [word(2), word(3)], [4, 5])
+    let child = journal.begin(mut d)
+    d.emit_log(word(6), [word(7)], [8, 9, 10])
+    journal.revert(mut d, move child)
+    d.emit_log(word(11), [word(12)], [13])
+    assert d.logs.len() == 2
+    assert d.log(0).topics == [word(3), word(2)] && d.log(0).data == [4u8, 5]
+    assert d.log(1).emitter == word(11) && d.log(1).topics == [word(12)] && d.log(1).data == [13u8]
+    journal.revert(mut d, move root)
+    assert d.logs.is_empty() && d.topics.is_empty() && d.data.is_empty()
+}
+
+test "repeated stores preserve nested rollback and reused journal roots" {
+    let d = journal.Delta.new()
+    let slot = journal.Slot { account: word(16), key: word(1) }
+    let root = journal.begin(mut d)
+    d.store(slot, word(1), 10)
+    d.store(slot, word(2), 20)
+    let child = journal.begin(mut d)
+    d.store(slot, word(3), 30)
+    d.store(slot, word(4), 40)
+    journal.revert(mut d, move child)
+    assert d.storage.lookup(slot) == .Some(word(2)) && d.refund == 30
+    journal.commit(mut d, move root)
+    let second = journal.begin(mut d)
+    d.store(slot, word(7), 50)
+    journal.revert(mut d, move second)
+    assert d.storage.lookup(slot) == .Some(word(2)) && d.refund == 30
+}

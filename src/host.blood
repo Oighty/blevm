@@ -5,6 +5,7 @@ pub service Host {
     fn nonce(account: uint.U256) -> u64
     fn code(account: uint.U256) -> Vec<u8>
     fn storage(slot: journal.Slot) -> uint.U256 fails { Fault }
+    fn has_storage(account: uint.U256, overlay: Map<journal.Slot, uint.U256>) -> bool
     fn block_hash(number: u64) -> uint.U256
 }
 
@@ -13,6 +14,16 @@ pub layer InMemory(world: journal.World): Host {
     fn nonce(account: uint.U256) -> u64 { world.nonces.lookup(account) ?? 0 }
     fn code(account: uint.U256) -> Vec<u8> { world.code.lookup(account) ?? [] }
     fn storage(slot: journal.Slot) -> uint.U256 { world.storage.lookup(slot) ?? uint.U256.ZERO }
+    fn has_storage(account: uint.U256, overlay: Map<journal.Slot, uint.U256>) -> bool {
+        for slot in overlay.keys_view() {
+            if slot.account == account && !(overlay.lookup(slot) ?? uint.U256.ZERO).is_zero() { return true }
+        }
+        for slot in world.storage.keys_view() {
+            if slot.account == account && !overlay.contains(slot)
+                && !(world.storage.lookup(slot) ?? uint.U256.ZERO).is_zero() { return true }
+        }
+        false
+    }
     fn block_hash(number: u64) -> uint.U256 { world.hashes.lookup(number) ?? uint.U256.ZERO }
 }
 
