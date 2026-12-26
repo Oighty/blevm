@@ -1,0 +1,31 @@
+namespace blevm
+
+test "all 1025 legal heights are reachable and closed under stack effects" {
+    assert stack_proof() is .Proved { stats: .Graph { states: 1025, edges: 49200, .. } }
+}
+
+test "EIP-150 loan, stipend, return and exceptional burn conserve gas" {
+    assert gas_proof() is .Proved { stats: .Graph { states: 39020, edges: 86687, .. } }
+}
+
+test "all generated frame trees preserve static isolation and atomicity" {
+    let verdict = frame_proof(false)
+    assert verdict is .Proved { stats: .Graph { states: 1645, edges: 1644, depth: 5, .. } }
+}
+
+test "a CALL substituted for STATICCALL yields a shortest three-action witness" {
+    let verdict = frame_proof(true)
+    if verdict is .Violated { id, witness: .Trace { steps, .. }, .. } {
+        assert id.kind == .Custom("static storage")
+        assert steps == [Action.StaticCall, Action.Store, Action.Stop]
+    } else {
+        std.test.fail_msg("expected a trace exposing a successful static write")
+    }
+}
+
+test "an incomplete graph is never accepted as proof" {
+    let spec = verify.spec<Heights, Height, Effect>(Heights {})
+    let result = spec.try_explore(.{ max_states: .Some(16) })
+    assert result.verdict is .Bounded { states: 16, reason: .MaxStates, .. }
+    assert !result.space.is_exhausted()
+}

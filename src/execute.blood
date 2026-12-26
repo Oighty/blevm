@@ -1,0 +1,113 @@
+namespace blevm
+
+pub struct Receipt {
+    pub exit: Exit
+    pub gas_left: u64
+    pub output: Vec<u8>
+    pub stack: Vec<uint.U256>
+    pub memory: Vec<u8>
+    pub trace: Trace
+    pub changes: journal.Delta
+}
+
+priv linear struct Suspended {
+    parent: Frame
+    checkpoint: journal.JournalCheckpoint
+}
+
+priv fn settle(mut d: journal.Delta, move checkpoint: journal.JournalCheckpoint, exit: Exit) {
+    if exit is .Success {
+        journal.commit(mut d, move checkpoint)
+    } else {
+        journal.revert(mut d, move checkpoint)
+    }
+}
+
+priv fn resume(mut parent: Frame, move child: Frame) {
+    parent.gas += child.gas
+    if child.halt is .Success {
+        let i = parent.stack.items.len() - 1
+        parent.stack.items[i] = if child.creating { child.msg.account } else { uint.U256.ONE }
+    }
+    let dest = child.destination
+    let size = std.num.min(dest.size, child.output.len())
+    copy_into(mut parent.memory, Area { size, ..dest }, child.output, 0)
+    parent.last = child.output
+}
+
+priv fn abort(mut f: Frame, fault: Fault) {
+    f.gas = 0
+    f.output.clear()
+    f.halt = .Exception(fault)
+}
+
+priv fn drive(mut active: Frame, mut d: journal.Delta, env: Env, mut trace: Trace) needs { Host, Tracer } {
+    let parents = Vec.new_linear<Suspended>()
+    loop {
+        let entry = if active.halt is .Success {
+            interpret(mut active, mut d, env, parents.len(), mut trace) catch { err => {
+                abort(mut active, err)
+                .None
+            } }
+        } else { Option<Frame>.None }
+        if move entry is .Some(child) {
+            let checkpoint = journal.begin(mut d)
+            let sender = active.msg.account
+            let parent = std.mem.replace(mut active, move child)
+            parents.push_linear(Suspended { parent, checkpoint })
+            if !transfer(mut d, sender, active.msg.account, active.payment) {
+                active.halt = .Revert
+            } else if active.creating {
+                d.create(active.msg.account)
+            }
+            continue
+        }
+        if active.creating && active.halt is .Success {
+            deposit(mut active, mut d) catch { err => abort(mut active, err) }
+        }
+        let .Some(saved) = parents.try_pop() else { break }
+        let Suspended { parent, checkpoint } = move saved
+        Tracer.finished(mut trace, parents.len() + 1, active.halt, active.msg.read_only, d, checkpoint)
+        settle(mut d, move checkpoint, active.halt)
+        let child = std.mem.replace(mut active, move parent)
+        resume(mut active, move child)
+    }
+    assert parents.is_empty()
+    Vec.drain_with(move parents) { move pending =>
+        let Suspended { checkpoint, .. } = move pending
+        journal.revert(mut d, move checkpoint)
+    }
+}
+
+pub fn execute(env: Env, message: Message, gas: u64, move input: Vec<u8>) -> Receipt needs { Host, Tracer } {
+    let msg = Message { account: address(message.account), caller: address(message.caller), value: message.value, read_only: message.read_only }
+    let d = journal.Delta.new()
+    let _ = d.touch(msg.account)
+    let _ = d.touch(msg.caller)
+    let _ = d.touch(address(env.origin))
+    let _ = d.touch(address(env.coinbase))
+    for i in 1..=10 { let _ = d.touch(word(i)) }
+    let root = journal.begin(mut d)
+    let trace = Trace {}
+    let code = Host.code(msg.account)
+    let active = frame(move msg, gas, move code, move input)
+    if active.msg.read_only && !active.msg.value.is_zero() {
+        abort(mut active, .WriteProtected)
+    } else if transfer(mut d, active.msg.caller, active.msg.account, active.msg.value) {
+        drive(mut active, mut d, env, mut trace)
+    } else {
+        active.halt = .Revert
+    }
+    Tracer.finished(mut trace, 0, active.halt, active.msg.read_only, d, root)
+    settle(mut d, move root, active.halt)
+    Receipt {
+        exit: active.halt, gas_left: active.gas, output: active.output,
+        stack: active.stack.items, memory: active.memory, changes: d, trace
+    }
+}
+
+pub fn transact(mut db: journal.World, env: Env, msg: Message, gas: u64, move input: Vec<u8>) -> Receipt needs { Tracer } {
+    let receipt = provide { InMemory(db) } { execute(env, msg, gas, move input) }
+    if receipt.exit is .Success { receipt.changes.apply(mut db) }
+    receipt
+}

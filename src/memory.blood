@@ -1,0 +1,101 @@
+namespace blevm
+
+priv const MEMORY_LIMIT: u64 = 64 * 1024 * 1024
+
+priv fn words(size: u64) -> u64 requires size <= MEMORY_LIMIT { (size + 31) / 32 }
+
+priv fn memory_cost(n: u64) -> u64 requires n <= MEMORY_LIMIT / 32 {
+    3 * n + n * n / 512
+}
+
+priv fn expand(mut f: Frame, offset: uint.U256, length: uint.U256) -> Area fails { Fault } {
+    if length.is_zero() { return Area {} }
+    let start = offset.to_u64_saturating()
+    let size = length.to_u64_saturating()
+    if start >= MEMORY_LIMIT || size > MEMORY_LIMIT - start { fail .OutOfGas }
+    let n = words(start + size)
+    if n * 32 > f.memory.len() {
+        let fee = memory_cost(n) - memory_cost(f.memory.len() / 32)
+        spend(mut f, fee)?
+        f.memory.reserve(n * 32 - f.memory.len())
+        while f.memory.len() < n * 32 { f.memory.push(0) }
+    }
+    Area { start, size }
+}
+
+priv fn pop_area(mut f: Frame) -> Area fails { Fault } {
+    let offset = f.stack.pop()?
+    let size = f.stack.pop()?
+    expand(mut f, offset, size)?
+}
+
+priv fn read_word(data: [u8], offset: u64, width: u64) -> uint.U256 requires width <= 32 {
+    let bytes: [u8; 32] = [0u8; 32]
+    if offset < data.len() {
+        for i in 0..std.num.min(width, data.len() - offset) {
+            bytes[32 - width + i] = data[offset + i]
+        }
+    }
+    uint.U256.from_be_bytes(bytes)
+}
+
+priv fn copy_into(mut memory: Vec<u8>, dst: Area, data: [u8], src: u64) {
+    let count = if src < data.len() { std.num.min(dst.size, data.len() - src) } else { 0 }
+    for i in 0..count { memory[dst.start + i] = data[src + i] }
+    for i in count..dst.size { memory[dst.start + i] = 0 }
+}
+
+priv fn copy_data(mut f: Frame, op: u8) fails { Fault } {
+    let offset = f.stack.pop()?
+    let src = f.stack.pop()?.to_u64_saturating()
+    let length = f.stack.pop()?
+    let dst = expand(mut f, offset, length)?
+    spend(mut f, 3 + 3 * words(dst.size))?
+    match op {
+        0x37 => copy_into(mut f.memory, dst, f.input, src),
+        0x39 => copy_into(mut f.memory, dst, f.code, src),
+        0x3e => {
+            if src > f.last.len() || dst.size > f.last.len() - src { fail .ReturnDataBounds }
+            copy_into(mut f.memory, dst, f.last, src)
+        },
+        _ => {
+            let from = expand(mut f, word(src), length)?
+            if from.start < dst.start {
+                for i in 0..dst.size {
+                    let j = dst.size - i - 1
+                    f.memory[dst.start + j] = f.memory[from.start + j]
+                }
+            } else {
+                for i in 0..dst.size { f.memory[dst.start + i] = f.memory[from.start + i] }
+            }
+        },
+    }
+}
+
+priv fn memory_op(mut f: Frame, op: u8) fails { Fault } {
+    spend(mut f, 3)?
+    let offset = f.stack.pop()?
+    let area = expand(mut f, offset, word(if op == 0x53 { 1 } else { 32 }))?
+    if op == 0x51 {
+        let value = read_word(f.memory, area.start, 32)
+        f.stack.push(value)?
+    } else {
+        let value = f.stack.pop()?
+        if op == 0x53 {
+            f.memory[area.start] = value.low_u64().to_u8()
+        } else {
+            copy_into(mut f.memory, area, value.to_be_bytes(), 0)
+        }
+    }
+}
+
+priv fn hash_bytes(data: [u8]) -> uint.U256 {
+    uint.U256.from_be_bytes(std.crypto.keccak256(data))
+}
+
+priv fn keccak(mut f: Frame) fails { Fault } {
+    let area = pop_area(mut f)?
+    spend(mut f, 30 + 6 * words(area.size))?
+    let digest = hash_bytes(f.memory[area.start..area.start + area.size])
+    f.stack.push(digest)?
+}

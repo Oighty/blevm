@@ -1,0 +1,6 @@
+Package {
+    name: "blevm"
+    entry: "blevm.main"
+    src: "src"
+    deps: [Dep { name: "uint" }, Dep { name: "verify" }]
+}

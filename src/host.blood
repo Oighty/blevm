@@ -1,0 +1,119 @@
+namespace blevm
+
+pub service Host {
+    fn balance(account: uint.U256) -> uint.U256
+    fn nonce(account: uint.U256) -> u64
+    fn code(account: uint.U256) -> Vec<u8>
+    fn storage(slot: journal.Slot) -> uint.U256 fails { Fault }
+    fn block_hash(number: u64) -> uint.U256
+}
+
+pub layer InMemory(world: journal.World): Host {
+    fn balance(account: uint.U256) -> uint.U256 { world.balances.lookup(account) ?? uint.U256.ZERO }
+    fn nonce(account: uint.U256) -> u64 { world.nonces.lookup(account) ?? 0 }
+    fn code(account: uint.U256) -> Vec<u8> { world.code.lookup(account) ?? [] }
+    fn storage(slot: journal.Slot) -> uint.U256 { world.storage.lookup(slot) ?? uint.U256.ZERO }
+    fn block_hash(number: u64) -> uint.U256 { world.hashes.lookup(number) ?? uint.U256.ZERO }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Step {
+    pub depth: u64
+    pub pc: u64
+    pub op: u8
+    pub gas: u64
+    pub height: u64
+}
+
+pub struct Trace {
+    pub static_violation: bool = false
+    pub steps: Vec<Step> = []
+    pub exits: Vec<(u64, Exit)> = []
+}
+
+pub service Tracer {
+    fn before(mut trace: Trace, step: Step) fails { Fault }
+    fn finished(mut trace: Trace, depth: u64, exit: Exit, read_only: bool,
+        changes: journal.Delta, checkpoint: journal.JournalCheckpoint)
+}
+
+pub layer Silent: Tracer {
+    fn before(mut _trace: Trace, _step: Step) {}
+    fn finished(mut _trace: Trace, _depth: u64, _exit: Exit, _read_only: bool,
+        _changes: journal.Delta, _checkpoint: journal.JournalCheckpoint) {}
+}
+
+pub layer Recording: Tracer {
+    fn before(mut trace: Trace, step: Step) { trace.steps.push(step) }
+    fn finished(mut trace: Trace, depth: u64, exit: Exit, read_only: bool,
+        changes: journal.Delta, checkpoint: journal.JournalCheckpoint) {
+        trace.exits.push((depth, exit))
+        if read_only && journal.wrote(changes, checkpoint) { trace.static_violation = true }
+    }
+}
+
+priv fn balance(d: journal.Delta, account: uint.U256) -> uint.U256 needs { Host } {
+    d.balances.lookup(account) ?? Host.balance(account)
+}
+
+priv fn nonce(d: journal.Delta, account: uint.U256) -> u64 needs { Host } {
+    d.nonces.lookup(account) ?? Host.nonce(account)
+}
+
+priv fn code_at(d: journal.Delta, account: uint.U256) -> Vec<u8> needs { Host } {
+    d.code.lookup(account) ?? Host.code(account)
+}
+
+priv fn transfer(mut d: journal.Delta, sender: uint.U256, target: uint.U256, amount: uint.U256) -> bool needs { Host } {
+    if amount.is_zero() { return true }
+    let funds = balance(d, sender)
+    if funds < amount { return false }
+    if sender != target {
+        let (total, overflow) = balance(d, target).overflowing_add(amount)
+        if overflow { return false }
+        d.balance(sender, funds.wrapping_sub(amount))
+        d.balance(target, total)
+    }
+    true
+}
+
+priv fn empty_account(d: journal.Delta, target: uint.U256, code: [u8]) -> bool needs { Host } {
+    code.is_empty() && nonce(d, target) == 0 && balance(d, target).is_zero()
+}
+
+priv fn external_code(mut f: Frame, mut d: journal.Delta, op: u8) needs { Host } fails { Fault } {
+    let target = address(f.stack.pop()?)
+    spend(mut f, access(mut d, target))?
+    let code = code_at(d, target)
+    if op == 0x3b {
+        f.stack.push(word(code.len()))?
+    } else if op == 0x3f {
+        let digest = if empty_account(d, target, code) { word(0) } else { hash_bytes(code) }
+        f.stack.push(digest)?
+    } else {
+        let dst = f.stack.pop()?
+        let src = f.stack.pop()?.to_u64_saturating()
+        let size = f.stack.pop()?
+        let area = expand(mut f, dst, size)?
+        spend(mut f, 3 * words(area.size))?
+        copy_into(mut f.memory, area, code, src)
+    }
+}
+
+/// EIP-6780 limits deletion and self-directed burning to accounts born in this transaction.
+priv fn selfdestruct(mut f: Frame, mut d: journal.Delta) needs { Host } fails { Fault } {
+    writable(f.msg)?
+    let target = address(f.stack.pop()?)
+    let sender = f.msg.account
+    spend(mut f, if d.touch(target) { 7600 } else { 5000 })?
+    let amount = balance(d, sender)
+    if !amount.is_zero() && empty_account(d, target, code_at(d, target)) {
+        spend(mut f, 25000)?
+    }
+    if sender == target && d.created.contains(sender) {
+        d.balance(sender, word(0))
+    } else if !transfer(mut d, sender, target, amount) {
+        fail .Overflow
+    }
+    d.schedule_deletion(sender)
+}

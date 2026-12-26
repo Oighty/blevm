@@ -1,0 +1,125 @@
+namespace blevm
+
+priv fn draw_word(mut t: std.Tape) -> uint.U256 {
+    uint.U256.from_limbs([t.pick_any(), t.pick_any(), t.pick_any(), t.pick_any()])
+}
+
+test "word ring laws, signs and Euclidean division" (seed: u64, mut random: std.Tape) {
+    let a = draw_word(mut random)
+    let b = draw_word(mut random)
+    let c = draw_word(mut random)
+    random.show("a", a)
+    random.show("b", b)
+    assert a.wrapping_add(b).wrapping_sub(b) == a
+    assert a.wrapping_mul(b.wrapping_add(c)) == a.wrapping_mul(b).wrapping_add(a.wrapping_mul(c))
+    assert a.wrapping_mul(b) == b.wrapping_mul(a)
+    assert uint.U256.from_be_bytes(a.to_be_bytes()) == a
+    assert signed_less(a, b) == (a.bit_xor(word(1).shl(255)) < b.bit_xor(word(1).shl(255)))
+    if !b.is_zero() {
+        let (q, r) = a.div_rem(b)?
+        assert q.wrapping_mul(b).wrapping_add(r) == a && r < b
+        assert signed_div(a, b).wrapping_mul(b).wrapping_add(signed_mod(a, b)) == a
+    }
+}
+
+test "full-width modular operations agree with small reduced operands" (seed: u64, mut random: std.Tape) {
+    let a = draw_word(mut random)
+    let b = draw_word(mut random)
+    let m = random.uint_span(1, 0xffffffff)
+    let x = a.div_rem_u64(m)?.1
+    let y = b.div_rem_u64(m)?.1
+    assert modular(8, a, b, word(m)) == word((x + y) % m)
+    assert modular(9, a, b, word(m)) == word((x * y) % m)
+}
+
+test "random stack operations follow an independent vector" (seed: u64, mut random: std.Tape) {
+    let stack = Stack {}
+    let oracle: Vec<u64> = []
+    for i in 0..random.uint_span(10, 80) {
+        if random.bool() {
+            stack.push(word(i))?
+            oracle.push(i)
+        } else if oracle.is_empty() {
+            assert (try stack.pop()) is .Err(.Underflow)
+        } else if random.bool() {
+            let expected = oracle.pop()?
+            assert stack.pop()? == word(expected)
+        } else {
+            let n = random.uint_span(1, 16)
+            if n > oracle.len() {
+                assert (try stack.shuffle(0x7f + n.to_u8())) is .Err(.Underflow)
+            } else {
+                let x = oracle[oracle.len() - n]
+                oracle.push(x)
+                stack.shuffle(0x7f + n.to_u8())?
+            }
+        }
+        assert stack.items.len() == oracle.len() && stack.items.len() <= 1024
+    }
+}
+
+test "expansion gas telescopes and zero lengths ignore offsets" (seed: u64, mut random: std.Tape) {
+    let f = frame(Message { account: word(1) }, 100000, [], [])
+    let high: u64 = 0
+    for _ in 0..8 {
+        let start = random.pick(1024)
+        let size = random.pick(65)
+        let _ = expand(mut f, word(start), word(size))?
+        if size != 0 { high = std.num.max(high, start + size) }
+        let n = (high + 31) / 32
+        assert f.memory.len() == n * 32
+        assert f.gas == 100000 - 3 * n - n * n / 512
+    }
+    let before = f.gas
+    let _ = expand(mut f, uint.U256.MAX, word(0))?
+    assert f.gas == before
+    assert (try expand(mut f, uint.U256.MAX, word(1))) is .Err(.OutOfGas)
+}
+
+test "gas lending at arbitrary u64 limits never mints gas" (seed: u64, mut random: std.Tape) {
+    let gas = random.pick_any()
+    let request = random.pick_any()
+    let paying = random.bool()
+    if paying && gas < 9000 {
+        assert (try lend(gas, request, true)) is .Err(.OutOfGas)
+    } else {
+        let loan = lend(gas, request, paying)?
+        let free = gas - if paying { 9000 } else { 0 }
+        let grant = std.num.min(request, free - (free >> 6))
+        assert loan.parent == free - grant
+        assert loan.child == grant + if paying { 2300 } else { 0 }
+        assert loan.child + loan.parent <= gas
+        let burned = random.pick_any()
+        let returned = remaining(loan.child, burned) ?? 0
+        assert returned <= loan.child && returned + loan.parent <= gas
+    }
+}
+
+test "nested randomized delegate programs restore the last committed slot" (seed: u64, mut random: std.Tape) {
+    let db = journal.World {}
+    let account = word(32)
+    let slot = journal.Slot { account, key: word(0) }
+    let depth = random.uint_span(2, 6)
+    let expected = word(0)
+    let visible = true
+    let count: u64 = 0
+    for i in 0..depth {
+        let value = random.uint_span(1, 255)
+        let revert = random.bool()
+        if revert { visible = false }
+        if visible {
+            expected = word(value)
+            count += 1
+        }
+        let code: Vec<u8> = [0x60, value.to_u8(), 0x80, 0x5f, 0x55, 0x5f, 0x5d, 0x5f, 0x5f, 0xa0]
+        if i + 1 < depth { code.append_move(invoke(.DelegateCall, 33 + i.to_u8(), false)) }
+        finish_code(mut code, if revert { .Revert } else { .Stop })
+        random.show("frame", code)
+        db.code.insert(word(32 + i), move code)
+    }
+    let r = provide { Silent } { transact(mut db, Env {}, Message { account }, 2_000_000, []) }
+    assert (db.storage.lookup(slot) ?? word(0)) == expected
+    assert (r.changes.transient.lookup(slot) ?? word(0)) == expected
+    assert r.changes.logs.len() == count
+    assert (r.exit == .Revert) == (count == 0)
+}

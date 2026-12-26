@@ -1,0 +1,106 @@
+namespace blevm
+
+priv fn counter_demo() -> bool needs { Tracer, std.sys.Stdio } fails { std.sys.IoError } {
+    let db = journal.World {}
+    let account = word(16)
+    let slot = journal.Slot { account, key: word(0) }
+    db.storage.insert(slot, word(41))
+    db.code.insert(account, [0x5f, 0x54, 0x60, 1, 1, 0x80, 0x5f, 0x55, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3])
+    let result = transact(mut db, Env {}, Message { account }, 100000, [])
+    let stored = db.storage.lookup(slot) ?? word(0)
+    std.sys.Stdio.write_out("Counter       slot[0]  41 -> $stored    gas used ${100000 - result.gas_left}\n")?
+    result.exit == .Success && stored == word(42) && read_word(result.output, 0, 32) == stored
+}
+
+priv fn hash_demo() -> bool needs { Tracer, std.sys.Stdio } fails { std.sys.IoError } {
+    let db = journal.World {}
+    db.code.insert(word(16), [0x36, 0x5f, 0x5f, 0x37, 0x36, 0x5f, 0x20])
+    let result = transact(mut db, Env {}, Message { account: word(16) }, 100000, b"abc")
+    if result.exit != .Success || result.stack.len() != 1 { return false }
+    let digest = std.enc.hex_32(result.stack[0].to_be_bytes())
+    std.sys.Stdio.write_out("Keccak-256    abc      0x$digest\n")?
+    digest == "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"
+}
+
+priv fn revert_demo() -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let commit = Plan { outer: .Call, inner: .Call, edit: .Batch, leaf: .Stop, middle: .Stop }
+    let rollback = Plan { middle: .Revert, ..commit }
+    let kept = play(commit, false)
+    let lost = play(rollback, false)
+    std.sys.Stdio.write_out("Nested CALL   grandchild stores, logs and pays 1 wei\n")?
+    std.sys.Stdio.write_out("              parent     slots   transient   logs   balances changed\n")?
+    std.sys.Stdio.write_out("              STOP         ${kept.changes.storage.len()}         ${kept.changes.transient.len()}        ${kept.changes.logs.len()}           ${kept.changes.balances.len()}\n")?
+    std.sys.Stdio.write_out("              REVERT       ${lost.changes.storage.len()}         ${lost.changes.transient.len()}        ${lost.changes.logs.len()}           ${lost.changes.balances.len()}\n")?
+    audit(commit, kept).is_none() && audit(rollback, lost).is_none()
+}
+
+priv fn report<A>(title: str, proof: verify.Proof<A>) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if proof is .Proved { stats: .Graph { states, edges, depth, .. } } {
+        std.sys.Stdio.write_out("Proved   $title  $states states, $edges edges, depth $depth\n")?
+        return true
+    }
+    if proof is .Violated { detail, .. } { std.sys.Stdio.write_out("$detail\n")? }
+    false
+}
+
+priv fn proofs() -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\nExhaustive finite models  /  Blood verify\n")?
+    let stack = report("Stack heights         ", stack_proof())?
+    let gas = report("Gas loans and returns ", gas_proof())?
+    let frames = report("Rollback and isolation", frame_proof(false))?
+    let mutant = frame_proof(true)
+    if mutant is .Violated { witness: .Trace { steps, .. }, id, .. } {
+        std.sys.Stdio.write_out("Caught   STATICCALL replaced by CALL\n         shortest trace  $steps\n")?
+        return stack && gas && frames && id.kind == .Custom("static storage") && steps.len() == 3
+    }
+    false
+}
+
+priv fn hex_bytes(s: str) -> Vec<u8> fails { std.Malformed } {
+    if s.starts_with("0x") || s.starts_with("0X") {
+        return std.enc.hex_decode_vec(s[2..])?
+    }
+    std.enc.hex_decode_vec(s)?
+}
+
+priv fn run_hex(args: Vec<str>) -> u8 needs { Tracer, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() > 3 || args[0] == "--help" {
+        std.sys.Stdio.write_out("Usage  blevm [CODE_HEX [CALLDATA_HEX [GAS]]]\n")?
+        return if args.len() > 3 { 2 } else { 0 }
+    }
+    let db = journal.World {}
+    let code = hex_bytes(args[0]) catch { std.Malformed { at } => {
+        std.sys.Stdio.eprintln("invalid bytecode hex at $at")
+        return 2
+    } }
+    let input = if args.len() < 2 { Vec.new<u8>() } else {
+        hex_bytes(args[1]) catch { std.Malformed { at } => {
+            std.sys.Stdio.eprintln("invalid calldata hex at $at")
+            return 2
+        } }
+    }
+    let gas: u64 = if args.len() < 3 { 1_000_000 } else {
+        std.num.parse_u64(args[2]) catch { std.Malformed { .. } | std.Overflow { .. } => {
+            std.sys.Stdio.eprintln("expected a decimal u64 gas limit")
+            return 2
+        } }
+    }
+    db.code.insert(word(16), move code)
+    let r = transact(mut db, Env {}, Message { account: word(16) }, gas, move input)
+    std.sys.Stdio.write_out("${r.exit}    gas used ${gas - r.gas_left}    gas left ${r.gas_left}\n")?
+    std.sys.Stdio.write_out("stack   ${r.stack}\noutput  0x${std.enc.hex_str(r.output)}\n")?
+    if r.exit == .Success { 0 } else { 1 }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, Silent } {
+        let args = std.os.args()
+        if !args.is_empty() { return run_hex(args)? }
+        std.sys.Stdio.write_out("blevm  /  Cancun bytecode in Blood\n\n")?
+        let counter = counter_demo()?
+        let hash = hash_demo()?
+        let rollback = revert_demo()?
+        let valid = proofs()?
+        if counter && hash && rollback && valid { 0 } else { 1 }
+    }
+}

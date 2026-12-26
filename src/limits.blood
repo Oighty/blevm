@@ -1,0 +1,145 @@
+namespace blevm
+
+@derive(Copy)
+priv struct Heights {}
+
+@derive(Copy, Eq, Hash)
+priv enum Height { At(u64), Broken }
+
+@derive(Copy)
+priv struct Effect { take: u64, put: u64 }
+
+impl verify.Model<Height, Effect> for Heights {
+    fn init(_m: Self, mut out: Vec<Height>) { out.push(.At(0)) }
+
+    fn actions(_m: Self, _s: Height, mut out: Vec<Effect>) {
+        // Ordinary opcodes consume up to seven operands and leave zero or one.
+        for take in 0..=7 {
+            out.push(Effect { take, put: 0 })
+            out.push(Effect { take, put: 1 })
+        }
+        for n in 1..=16 {
+            out.push(Effect { take: n, put: n + 1 })
+            out.push(Effect { take: n + 1, put: n + 1 })
+        }
+    }
+
+    fn step(_m: Self, s: Height, a: Effect) -> Option<Height> {
+        let .At(h) = s else { return .None }
+        let Effect { take, put } = a
+        let expected = h.to_i64() + put.to_i64() - take.to_i64()
+        let result = try next_height(h, take, put)
+        if result is .Ok(n) {
+            if h >= take && n.to_i64() == expected && n <= 1024 { return .Some(.At(n)) }
+        } else if result is .Err(.Underflow) && h < take {
+            return .Some(s)
+        } else if result is .Err(.Overflow) && expected > 1024 {
+            return .Some(s)
+        }
+        .Some(.Broken)
+    }
+
+    fn check(_m: Self, s: Height, mut broken: Vec<verify.FailureId>) {
+        if s is .Broken { broken.push(verify.FailureId.invariant("stack", .Custom("height"))) }
+    }
+}
+
+priv fn stack_proof() -> verify.Proof<Effect> {
+    verify.spec<Heights, Height, Effect>(Heights {}).try_explore(.{ name: "stack", deadlock: true }).verdict
+}
+
+@derive(Copy)
+priv struct Meter {}
+
+@derive(Copy, Eq, Hash)
+priv enum Budget {
+    Ready(u64, bool)
+    Split { original: u64, parent: u64, child: u64, fee: u64 }
+    Settled { original: u64, left: u64, spent: u64 }
+    Broken
+}
+
+@derive(Copy)
+priv enum GasAction { Debit, Lend(u64), Finish, Burn, Empty, Exhaust }
+
+impl verify.Model<Budget, GasAction> for Meter {
+    fn init(_m: Self, mut out: Vec<Budget>) {
+        out.push(.Ready(130, false))
+        out.push(.Ready(9130, true))
+    }
+
+    fn actions(_m: Self, s: Budget, mut out: Vec<GasAction>) {
+        match s {
+            .Ready(gas, paying) => {
+                if paying && gas < 9000 {
+                    out.push(.Lend(0))
+                    return
+                }
+                out.push(.Debit)
+                let available = if paying { gas - 9000 } else { gas }
+                for request in 0..=available + 1 { out.push(.Lend(request)) }
+                out.push(.Lend(std.u64.MAX))
+            },
+            .Split { .. } => {
+                out.push(.Finish)
+                out.push(.Burn)
+                out.push(.Empty)
+                out.push(.Exhaust)
+            },
+            _ => {},
+        }
+    }
+
+    fn step(_m: Self, s: Budget, a: GasAction) -> Option<Budget> {
+        if s is .Ready(original, paying) {
+            if a is .Debit {
+                let result = try remaining(original, 1)
+                if result is .Ok(left) && original == left + 1 { return .Some(.Ready(left, paying)) }
+                if result is .Err(.OutOfGas) && original == 0 { return .Some(s) }
+                return .Some(.Broken)
+            }
+            if a is .Lend(request) {
+                let charge: u64 = if paying { 9000 } else { 0 }
+                let stipend: u64 = if paying { 2300 } else { 0 }
+                let result = try lend(original, request, paying)
+                if original < charge {
+                    if result is .Err(.OutOfGas) { return .Some(.Settled { original, left: 0, spent: original }) }
+                    return .Some(.Broken)
+                }
+                let .Ok(loan) = result else { return .Some(.Broken) }
+                let cap = ((original - charge) * 63 + 63) / 64
+                if loan.child != std.num.min(request, cap) + stipend { return .Some(.Broken) }
+                return .Some(.Split { original, parent: loan.parent, child: loan.child, fee: charge - stipend })
+            }
+        }
+        if s is .Split { original, parent, child, fee } {
+            let cost = match a {
+                .Finish => 0,
+                .Burn => child / 2,
+                .Empty => child,
+                .Exhaust => child + 1,
+                _ => return .None,
+            }
+            let result = try remaining(child, cost)
+            if (result is .Err(.OutOfGas)) != (cost > child) { return .Some(.Broken) }
+            let left = result.ok() ?? 0
+            if left > child { return .Some(.Broken) }
+            return .Some(.Settled { original, left: parent + left, spent: fee + std.num.min(cost, child) })
+        }
+        .None
+    }
+
+    fn check(_m: Self, s: Budget, mut broken: Vec<verify.FailureId>) {
+        let valid = match s {
+            .Ready(_, _) => true,
+            .Split { original, parent, child, fee } => parent + child + fee == original,
+            .Settled { original, left, spent } => left <= original && left + spent == original,
+            .Broken => false,
+        }
+        if !valid { broken.push(verify.FailureId.invariant("gas", .Custom("conservation"))) }
+    }
+}
+
+priv fn gas_proof() -> verify.Proof<GasAction> {
+    verify.spec<Meter, Budget, GasAction>(Meter {}).try_explore(.{ name: "gas" }).verdict
+}

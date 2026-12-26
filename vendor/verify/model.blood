@@ -1,0 +1,331 @@
+namespace verify
+
+/// verify: model-based testing in pure Blood. One `Model` states a system once — its initial states,
+/// the actions legal in a state, the pure transition, and the safety audit — and every driver reads
+/// it: the breadth-first walk, the liveness check, edge conformance against real code. A tape
+/// campaign walks trials of actions from one `std.Tape`, and a failure comes back with a seed, a
+/// shrunken tape and one `FailureId`. Shrinking is locked to that id: a candidate only counts when
+/// it fails the same way, and other bugs met on the way are harvested, never adopted. Every driver
+/// answers in one `Proof<A>`.
+/// The kind of failure a `FailureId` names. Built-in drivers report typed variants; user-defined
+/// safety invariants (`Model.check`) and closure checks (`Check.Fail`) use `Custom`.
+@derive(Eq)
+pub enum FailureKind {
+    DiffDiverge,
+    ConformRefused,
+    ConformAccepted,
+    ConformDrift,
+    ConformOutput,
+    ConformReset,
+    ConformRestore,
+    HistoryMalformed,
+    Linearizability,
+    InitNone,
+    StepNone,
+    Deadlock,
+    Liveness,
+    DuplicateLawBit,
+    SymmetryNonIdempotent,
+    SymmetryUnsound,
+    Reach { kind: ReachKind, name: str },
+    ReachSiteMismatch { name: str },
+    ReachWatermarkMismatch { name: str },
+    Custom(str),
+}
+
+/// Canonical machine-stable label for a `FailureKind`, used by `FailureId.text` and summaries.
+/// `FailureKind.Custom` is prefixed with `custom:` so it never collides with built-in variants.
+pub fn FailureKind.text(k: FailureKind) -> str {
+    match k {
+        FailureKind.DiffDiverge => "diff.diverge",
+        FailureKind.ConformRefused => "conform.refused",
+        FailureKind.ConformAccepted => "conform.accepted",
+        FailureKind.ConformDrift => "conform.drift",
+        FailureKind.ConformOutput => "conform.output",
+        FailureKind.ConformReset => "conform.reset",
+        FailureKind.ConformRestore => "conform.restore",
+        FailureKind.HistoryMalformed => "malformed",
+        FailureKind.Linearizability => "linearizability",
+        FailureKind.InitNone => "init.none",
+        FailureKind.StepNone => "step.none",
+        FailureKind.Deadlock => "deadlock",
+        FailureKind.Liveness => "liveness",
+        FailureKind.DuplicateLawBit => "duplicate-law-bit",
+        FailureKind.SymmetryNonIdempotent => "non-idempotent",
+        FailureKind.SymmetryUnsound => "unsound",
+        FailureKind.Reach { kind, name } => "${reach_kind_name(kind)}.${name}",
+        FailureKind.ReachSiteMismatch { name } => "reach.site_mismatch.${name}",
+        FailureKind.ReachWatermarkMismatch { name } => "reach.watermark_mismatch.${name}",
+        FailureKind.Custom(name) => "custom:${name}",
+    }
+}
+
+impl std.Show for FailureKind {
+    fn show(k: FailureKind, mut out: str) {
+        out.push(FailureKind.text(k))
+    }
+}
+
+/// Normalizes a suite name so `""` never occupies `FailureId.suite` as a placeholder.
+priv fn non_empty_suite(suite: str) -> Option<str> {
+    if suite.len() == 0 { .None } else { .Some(suite.clone()) }
+}
+
+/// What failed: the suite (`.Some(name)` with a non-empty name when stamped by a runner, or
+/// `.None` for an unstamped model invariant from `Model.check`), the operation, and the typed kind
+/// of failure. One bug is one id; the shrinker locks the campaign's target and refuses ids that
+/// differ.
+@derive(Eq)
+pub struct FailureId {
+    priv suite: Option<str>,
+    pub op: str,
+    pub kind: FailureKind,
+}
+
+/// A suite-agnostic failure id for `Model.check` (tagged with a suite by the runner), with no
+/// empty-string `suite` placeholder.
+pub fn FailureId.invariant(op: str, move kind: FailureKind) -> FailureId {
+    // Public API borrows `op`; returned `FailureId` owns its copy.
+    FailureId { suite: .None, op: op.clone(), kind }
+}
+
+/// A failure id attached to `suite`. An empty `suite` becomes `.None` rather than `.Some("")`.
+pub fn FailureId.in_suite(suite: str, op: str, move kind: FailureKind) -> FailureId {
+    // Public API borrows `suite` and `op`; returned `FailureId` owns its copies.
+    FailureId { suite: non_empty_suite(suite), op: op.clone(), kind }
+}
+
+/// The non-empty suite name carried by `id`, or `.None` when unstamped.
+pub fn FailureId.suite_name(id: FailureId) -> Option<str> {
+    // Borrows `id`; returns an owned copy of the suite name when present.
+    id.suite.clone()
+}
+
+/// The id the runner reports: the model's, in this suite's name. A model states its id without
+/// knowing the suite it runs in; the runner adds that one fact (an empty `suite` yields `.None`).
+priv fn stamp(id: FailureId, suite: str) -> FailureId {
+    // Public API borrows `id` and `suite`; returned `FailureId` owns its fields.
+    FailureId { suite: non_empty_suite(suite), op: id.op.clone(), kind: id.kind.clone() }
+}
+
+/// The id as one line.
+pub fn FailureId.text(id: FailureId) -> str {
+    match id.suite {
+        .Some(suite) => "${suite} ${id.op} ${id.kind.text()}",
+        .None => "${id.op} ${id.kind.text()}",
+    }
+}
+
+/// Replay protocol that produced a `Witness.Tape` / `FailureReport` `bt1_` token.
+/// Only `ModelJudge` tapes can be replayed directly through `Spec.replay_trace`.
+@derive(Copy, Eq)
+priv enum TapeProtocol {
+    Custom,
+    ModelJudge,
+    Simulate,
+    Compare,
+    History,
+}
+
+/// How far a tape witness shrunk and whether shrinking stopped early (either because its replay
+/// budget ran out or because a shrink replay aborted on an internal tape error).
+@derive(Copy, Eq)
+pub struct ShrinkReport {
+    pub draws_before: u64,
+    pub draws_after: u64,
+    pub replays: u64,
+    pub stopped: bool,
+}
+
+/// Rendered counterexample input carried by differential tape witnesses.
+@derive(Eq)
+pub enum RenderedInput {
+    Diff { input: str, fast: str, oracle: str },
+}
+
+/// Where a `TapeWitness` came from: a single failing trial (with separate `trial_seed` and
+/// `campaign_seed`, 0-based `attempt` index, prior `rejected_before` count, shrunk `draws`,
+/// optional `bt1_` replay `token`, and optional step count) or a campaign-end failure with no
+/// single-trial witness (carrying the campaign base `seed` and total `attempted` trials).
+@derive(Eq)
+pub enum WitnessOrigin {
+    Trial {
+        attempt: u64,
+        trial_seed: u64,
+        campaign_seed: u64,
+        rejected_before: u64,
+        draws: Vec<u64>,
+        token: Option<str>,
+        steps: Option<u64> = .None,
+    },
+    CampaignEnd { seed: u64, attempted: u64 },
+}
+
+/// Where a tape failure came from. Its id and detail live on `Proof.Violated`.
+pub struct TapeWitness {
+    pub origin: WitnessOrigin,
+    pub shrink: ShrinkReport,
+    /// Total masked trials/steps accumulated across the run, saturating at `std.u64.MAX`.
+    pub masked: u64,
+    pub rendered: Option<RenderedInput> = .None,
+    priv protocol: TapeProtocol,
+}
+
+/// Why a driver returned `Proof.Unknown` instead of a proof, bound, sample, or violation.
+@derive(Copy, Eq)
+pub enum UnknownReason {
+    NoTrials,
+    AllRejected,
+    EmptyProperties,
+    IncompleteSpace,
+    BudgetExceeded,
+    DriftedReplay,
+    FoldedLiveness,
+    InvalidSpec,
+    Internal,
+}
+
+/// A pure state machine, stated once: its initial states, the actions legal in a state, the state
+/// one action leads to, and the safety invariants a state breaks. `m` carries configuration only
+/// (`N`, a cap), never mutable state, and every method is a pure function of its arguments. `out`
+/// and `broken` are the caller's buffers, cleared and reused, so a walk of a million states
+/// allocates nothing inside its loop.
+pub trait Model<S, A> {
+    /// Every initial state.
+    fn init(m: Self, mut out: Vec<S>);
+    /// Every action legal in `s`.
+    fn actions(m: Self, s: S, mut out: Vec<A>);
+    /// The state `a` leads to from `s`, or `None` when `a` is not legal there.
+    fn step(m: Self, s: S, a: A) -> Option<S> from {};
+    /// Every invariant `s` breaks, appended to `broken` (default: none).
+    fn check(_m: Self, _s: S, mut _broken: Vec<FailureId>) {}
+}
+
+/// A model's symmetry, opted into: `s` in its canonical form, the representative of every state
+/// the model cannot tell apart. A model with no symmetry does not implement it, and its walks fold
+/// nothing.
+pub trait Symmetric<S> {
+    fn canonical(m: Self, s: S) -> S from {};
+}
+
+/// The one name an action goes by in a failure id, a witness and a printed trace.
+pub trait Named<A> {
+    fn action_name(m: Self, a: A) -> str;
+}
+
+/// Symmetry mode tag keeping every state in its own class.
+@derive(Copy, Eq)
+pub struct Exact<M, S> {}
+
+/// Symmetry mode tag folding every state to `Symmetric.canonical`.
+@derive(Copy, Eq)
+pub struct Folded<M, S> {}
+
+/// Engine dispatch. Callers never implement or name it.
+pub trait SymmetryMode<M, S> {
+    fn key(c: Self, m: M, s: S) -> Option<S> from {};
+    fn folds(c: Self) -> bool;
+    fn copy_mode(c: Self) -> Self;
+}
+
+impl<M, S> SymmetryMode<M, S> for Exact<M, S> {
+    fn key(_c: Self, _m: M, _s: S) -> Option<S> { Option.None }
+    fn folds(_c: Self) -> bool { false }
+    fn copy_mode(_c: Self) -> Self { Exact {} }
+}
+
+impl<M: Symmetric<S>, S> SymmetryMode<M, S> for Folded<M, S> {
+    fn key(_c: Self, m: M, s: S) -> Option<S> { Option.Some(Symmetric.canonical(m, s)) }
+    fn folds(_c: Self) -> bool { true }
+    fn copy_mode(_c: Self) -> Self { Folded {} }
+}
+
+/// The classes a walk keeps apart when it folds nothing.
+priv fn exact<M, S>() -> Exact<M, S> { Exact {} }
+
+/// One model, with its state, action and symmetry mode fixed.
+@derive(Copy)
+pub struct Spec<M, S, A, C> {
+    pub model: M,
+    priv mode: C,
+}
+
+/// Binds `m` with its state and action types once so subsequent driver calls infer them.
+pub fn spec<M, S, A>(move m: M) -> Spec<M, S, A, Exact<M, S>> {
+    Spec { model: m, mode: Exact {} }
+}
+
+/// Switches a spec to symmetry-folded mode using `M`'s `Symmetric<S>` implementation.
+pub fn Spec.fold<M: Symmetric<S>, S, A>(move s: Spec<M, S, A, Exact<M, S>>) -> Spec<M, S, A, Folded<M, S>> {
+    Spec { model: s.model, mode: Folded {} }
+}
+
+/// Why an exhaustive walk stopped before every state was seen. A walk that stops early is never a
+/// proof, and never reports one.
+@derive(Copy)
+pub enum StopReason {
+    MaxStates,
+    MaxDepth,
+}
+
+/// The counterexample a verdict carries: a safety invariant or a deadlock as the shortest actions
+/// from an initial state; a liveness failure as the run to a state and the cycle from it a fair run
+/// may repeat forever; a conformance drift as the actions through the edge the code got wrong; or a
+/// random trial, shrunk, with the token that replays it.
+pub enum Witness<A> {
+    Trace { steps: Vec<A>, root: Option<u64> = .None },
+    Lasso { stem: Vec<A>, cycle: Vec<A>, root: Option<u64> = .None },
+    Edge { steps: Vec<A>, stutters: Vec<u64> = [], root: Option<u64> = .None },
+    Tape { witness: TapeWitness },
+}
+
+/// Verified statistics carried by `Proof.Proved`, typed to the engine that produced the proof.
+@derive(Copy, Eq)
+pub enum ProofStats {
+    Graph { states: u64, edges: u64, depth: u32, folded: u64, sccs: u64, fair: u64 },
+    Linear { calls: u64, configs: u64, keys: u32 },
+}
+
+/// What any driver decided, in one lattice: every distinct state, edge and component checked; a
+/// bound it stopped at; random trials that all passed, which is evidence and never a proof; a bug
+/// with its counterexample and every other distinct bug the run met; or nothing decided, and why.
+pub enum Proof<A> {
+    Proved { stats: ProofStats },
+    Bounded { states: u64, edges: u64, depth: u32, reason: StopReason },
+    /// `masked` saturates at `std.u64.MAX`.
+    Sampled { accepted: u64, rejected: u64, masked: u64 },
+    Violated { id: FailureId, detail: str, witness: Witness<A>, secondary: Vec<FailureId> },
+    Unknown { reason: UnknownReason, detail: str },
+}
+
+/// Which Antithesis contract a named reachability site enforces across a campaign:
+/// - `Always`: fails immediately if ever false, AND fails at campaign end if never evaluated (no
+///   vacuous passes).
+/// - `AlwaysOrUnreachable`: fails immediately if ever false; passes when never reached.
+/// - `Sometimes`: records hits across a campaign and fails at campaign end if never true.
+/// - `Reachable`: records hits across a campaign and fails at campaign end if never reached.
+/// - `Unreachable`: fails immediately if ever reached.
+@derive(std.Eq, std.Ord, Copy)
+pub enum ReachKind {
+    Always,
+    AlwaysOrUnreachable,
+    Sometimes,
+    Reachable,
+    Unreachable,
+}
+
+/// Short machine-stable label for a `ReachKind`, used in `FailureId.kind` and summaries.
+priv fn reach_kind_name(k: ReachKind) -> str {
+    match k {
+        ReachKind.Always => "always",
+        ReachKind.AlwaysOrUnreachable => "always_or_unreachable",
+        ReachKind.Sometimes => "sometimes",
+        ReachKind.Reachable => "reachable",
+        ReachKind.Unreachable => "unreachable",
+    }
+}
+
+priv fn resolve_trial_suite(name: str, fallback: str) -> str {
+    // Borrows `name` and `fallback`; caller stores the owned suite string in witness metadata.
+    if name.len() == 0u64 { fallback.clone() } else { name.clone() }
+}
