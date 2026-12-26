@@ -52,22 +52,26 @@ output  0x4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45
 
 [Five interleaved rounds with alloy-rs/evm2 and bluealloy/revm](BENCHMARKS.md) matched exit status, execution gas and return bytes on **8/8 transactions in every round**. The guest was heavily loaded. The table shows process CPU time per execution, measured over the same calls as wall time and corrected for clock overhead.
 
-| Case | blevm µs | evm2 µs | revm µs |
-|---|---:|---:|---:|
-| Fibonacci | 44.623 | 27.125 | 50.746 |
-| Factorial | 51.253 | 27.324 | 57.438 |
-| ERC-20 transfer | 7,259.509 | 6,565.528 | 7,702.050 |
-| Hash loop (10,000 KECCAK256) | 4,024.707 | 3,979.917 | 4,565.652 |
-| Snailtracer | 79,488.971 | 42,077.179 | 71,625.161 |
-| 1,000 value-bearing calls | 242.578 | 245.015 | 270.437 |
+| Case | blevm µs | evm2 µs | revm µs | vs evm2 | vs revm | blevm Mgas/s | evm2 Mgas/s | revm Mgas/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fibonacci-calldata` | 16.121 | 27.305 | 52.673 | 1.69× | 3.27× | 3,911.11 | 2,309.14 | 1,197.03 |
+| `factorial` | 19.130 | 27.331 | 59.810 | 1.43× | 3.13× | 3,452.74 | 2,416.71 | 1,104.35 |
+| `bswap64` | 1.459 | 1.707 | 1.595 | 1.17× | 1.09× | 527.76 | 451.08 | 482.76 |
+| `counter` | 0.847 | 1.641 | 1.110 | 1.94× | 1.31× | 26,327.04 | 13,588.67 | 20,089.19 |
+| `erc20_transfer` | 3,467.981 | 6,547.234 | 7,722.697 | 1.89× | 2.23× | 3,895.29 | 2,063.28 | 1,749.23 |
+| `hash_10k` | 4,096.304 | 4,014.900 | 4,556.702 | 0.98× | 1.11× | 622.96 | 635.59 | 560.02 |
+| `snailtracer` | 78,079.940 | 42,488.516 | 73,277.897 | 0.54× | 0.94× | 2,626.37 | 4,826.41 | 2,798.48 |
+| `subcall_1000_1wei` | 233.200 | 245.844 | 274.821 | 1.05× | 1.18× | 29,376.09 | 27,865.25 | 24,927.15 |
+
+Throughput columns divide blevm Mgas/s by the named engine's Mgas/s, so values above 1.00× mean blevm is faster. blevm delivered higher compute throughput than both Rust engines on six cases. On `hash_10k` its throughput was 0.98× that of evm2. On `snailtracer` it was 0.54× that of evm2 and 0.94× that of revm.
 
 The [full results](bench/results/current.json) include wall and compute Mgas/s, allocation and copy counts, and CPU times by round. Hardware instruction and cycle counters were unavailable on this host.
 
 Run a single case with Blood alone. The last argument sets the iteration count and disables warmup.
 
 ```sh
-blood build --release --opt 3 --lto thin -o /tmp/blevm-pr4
-/tmp/blevm-pr4 --bench bench/cases.json fibonacci-calldata 1
+blood build --release --opt 3 --lto thin -o /tmp/blevm
+/tmp/blevm --bench bench/cases.json fibonacci-calldata 1
 ```
 
 ## What is proved?
@@ -88,7 +92,7 @@ The mutation test requires this shortest witness from the checker.
 [Action.StaticCall, Action.Store, Action.Stop]
 ```
 
-The proofs cover those finite state spaces. Other bytecode, gas budgets, account contents and deeper trees rely on tests and runtime checks. Six `std.Tape` properties exercise full-width words, modular reduction, stack sequences, memory expansion, gas transfers and randomized delegate-call chains. Blood shrinks failing draws and prints a replay token.
+The proofs cover those finite state spaces. Other bytecode, gas budgets, account contents and deeper trees rely on tests and runtime checks. Seven `std.Tape` properties exercise full-width words, modular reduction, stack sequences, decoded loops, memory expansion, gas transfers and randomized delegate-call chains. Blood shrinks failing draws and prints a replay token.
 
 ```sh
 blood test src/properties_tests.blood --seeds 128
@@ -109,7 +113,7 @@ The compiler enforces consumption. The choice between commit and revert remains 
 ## Execution map
 
 - [Word operations](src/word.blood) use four-limb words, signed two's-complement helpers and full 512-bit intermediates. [Memory](src/memory.blood) charges expansion by the difference of quadratic costs.
-- [The interpreter](src/interpreter.blood) runs to the next frame boundary. [Call preparation](src/calls.blood) separates the destination account, executing code, caller, value and output region. A vector of suspended frames keeps EVM depth independent of the native stack.
+- [The interpreter](src/interpreter.blood) runs to the next frame boundary. It [decodes repeated stack loops](src/compute.blood) and resumes instruction by instruction on a branch change or a partial gas budget. [Call preparation](src/calls.blood) separates the destination account, executing code, caller, value and output region. A vector of suspended frames keeps EVM depth independent of the native stack.
 - [The host](src/host.blood) supplies an immutable starting world. [The journal](src/journal.blood) records changes and checkpoints. `execute` returns an inspectable receipt. `transact` also publishes successful persistent changes to an in-memory world.
 
 This is a research interpreter. It handles legacy bytecode including CREATE, CREATE2, MCOPY, transient storage, blob environment fields and Cancun SELFDESTRUCT. Creation also checks for nonempty storage under [EIP-7610](https://eips.ethereum.org/EIPS/eip-7610). It omits precompile implementations, transaction validation, intrinsic gas, access-list input, fee settlement and block processing. Memory is capped at 64 MiB per frame. See [DECISIONS.md](DECISIONS.md) for the execution boundary and [NOTES.md](NOTES.md) for reproducible Blood findings.
