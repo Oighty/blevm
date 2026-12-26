@@ -86,17 +86,30 @@ priv fn environment(mut f: Frame, mut d: journal.Delta, env: Env, op: u8) needs 
 }
 
 @inline(always)
-priv fn jump(mut f: Frame, conditional: bool, mut pc: u64) fails { Fault } {
+priv fn jump(mut f: Frame, conditional: bool, mut pc: u64) -> bool fails { Fault } {
     let h = f.stack.items.len()
     let i = operands(mut f.stack, if conditional { 2 } else { 1 })?
     let dest = f.stack.items[h - 1].to_u64_saturating()
     let taken = !conditional || !f.stack.items[i].is_zero()
     f.stack.items.truncate(i)
-    if !taken { return }
+    if !taken { return false }
     if dest >= f.code.len() { fail .BadJump }
-    if f.jumps.is_empty() { f.jumps = jump_map(f.code) }
+    if f.jumps.is_empty() {
+        // The byte after the jump is a known instruction boundary.
+        if dest >= pc && dest - pc < 32 {
+            while pc < dest {
+                let op = f.code[pc]
+                pc += 1
+                if op >= 0x60 && op <= 0x7f { pc += op.to_u64() - 0x5f }
+            }
+            if pc != dest || f.code[dest] != 0x5b { fail .BadJump }
+            return true
+        }
+        f.jumps = jump_map(f.code)
+    }
     if (f.jumps[dest / 64] & (1u64 << (dest % 64))) == 0 { fail .BadJump }
     pc = dest
+    true
 }
 
 @inline(always)
@@ -113,31 +126,56 @@ priv fn push_immediate(mut f: Frame, op: u8, mut pc: u64) fails { Fault } {
 priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut trace: Trace, mut spare: CallBuffers) -> Option<Frame>
     needs { Host, Tracer } fails { Fault }
 {
+    let jumps: u64 = 0
+    let last = f.code.len()
     let pc = f.pc
     let gas = f.gas
     while pc < f.code.len() {
         let op = f.code[pc]
         Tracer.before(mut trace, Step { depth, pc, op, gas, height: f.stack.items.len() })?
         pc += 1
-        // Give the common word operations constant opcodes so the inlined
-        // gas and arithmetic matches reduce to a single operation each.
-        if op < 0x20 && op != 0 {
-            match op {
-                0x01 => arithmetic(mut f, 0x01, mut gas)?,
-                0x02 => arithmetic(mut f, 0x02, mut gas)?,
-                0x03 => arithmetic(mut f, 0x03, mut gas)?,
-                0x05 => arithmetic(mut f, 0x05, mut gas)?,
-                0x12 => arithmetic(mut f, 0x12, mut gas)?,
-                0x14 => arithmetic(mut f, 0x14, mut gas)?,
-                0x15 => arithmetic(mut f, 0x15, mut gas)?,
-                0x16 => arithmetic(mut f, 0x16, mut gas)?,
-                0x17 => arithmetic(mut f, 0x17, mut gas)?,
-                x if x <= 0x0b || (x >= 0x10 && x <= 0x1d) => arithmetic(mut f, op, mut gas)?,
-                _ => fail .InvalidOpcode(op),
-            }
+        if op >= 0x80 && op <= 0x9f {
+            gas = remaining(gas, 3)?
+            f.stack.shuffle(op)?
             continue
         }
         match op {
+            0x01 => {
+                arithmetic(mut f, 0x01, mut gas)?
+                continue
+            },
+            0x02 => {
+                arithmetic(mut f, 0x02, mut gas)?
+                continue
+            },
+            0x03 => {
+                arithmetic(mut f, 0x03, mut gas)?
+                continue
+            },
+            0x05 => {
+                arithmetic(mut f, 0x05, mut gas)?
+                continue
+            },
+            0x12 => {
+                arithmetic(mut f, 0x12, mut gas)?
+                continue
+            },
+            0x14 => {
+                arithmetic(mut f, 0x14, mut gas)?
+                continue
+            },
+            0x15 => {
+                arithmetic(mut f, 0x15, mut gas)?
+                continue
+            },
+            0x16 => {
+                arithmetic(mut f, 0x16, mut gas)?
+                continue
+            },
+            0x17 => {
+                arithmetic(mut f, 0x17, mut gas)?
+                continue
+            },
             0x5f => {
                 gas = remaining(gas, 2)?
                 f.stack.push(uint.U256.ZERO)?
@@ -150,7 +188,19 @@ priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut 
             },
             0x56 | 0x57 => {
                 gas = remaining(gas, if op == 0x57 { 10 } else { 8 })?
-                jump(mut f, op == 0x57, mut pc)?
+                let next = pc
+                if !jump(mut f, op == 0x57, mut pc)? { continue }
+                if pc < next {
+                    if last != pc {
+                        last = pc
+                        jumps = 0
+                    }
+                    jumps += 1
+                    if jumps == 8 { gas = run_loop(mut f, pc, next, gas, depth, mut trace)? }
+                }
+                Tracer.before(mut trace, Step { depth, pc, op: 0x5b, gas, height: f.stack.items.len() })?
+                gas = remaining(gas, 1)?
+                pc += 1
                 continue
             },
             0x5b => {
@@ -162,14 +212,13 @@ priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut 
                 f.stack.items.truncate(next_height(f.stack.items.len(), 1, 0)?)
                 continue
             },
-            x if x >= 0x80 && x <= 0x9f => {
-                gas = remaining(gas, 3)?
-                f.stack.shuffle(op)?
-                continue
-            },
             x if x >= 0x62 && x <= 0x7f => {
                 gas = remaining(gas, 3)?
                 push_immediate(mut f, op, mut pc)?
+                continue
+            },
+            x if (x >= 1 && x <= 0x0b) || (x >= 0x10 && x <= 0x1d) => {
+                arithmetic(mut f, op, mut gas)?
                 continue
             },
             _ => {},
@@ -178,7 +227,7 @@ priv fn interpret(mut f: Frame, mut d: journal.Delta, env: Env, depth: u64, mut 
         f.gas = gas
         match op {
             0x00 => break,
-            0x20 => keccak(mut f)?,
+            0x20 => keccak(mut f, mut spare.hashes)?,
             0x37 | 0x39 | 0x3e | 0x5e => copy_data(mut f, op)?,
             0x3b | 0x3c | 0x3f => external_code(mut f, mut d, op)?,
             x if (x >= 0x30 && x <= 0x4a) || (x >= 0x58 && x <= 0x5a) => environment(mut f, mut d, env, op)?,

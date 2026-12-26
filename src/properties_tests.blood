@@ -129,3 +129,40 @@ test "nested randomized delegate programs restore the last committed slot" (seed
     assert r.changes.logs.len() == count
     assert (r.exit == .Revert) == (count == 0)
 }
+
+test "decoded stack loops agree with straight-line expansion" (seed: u64, mut random: std.Tape) {
+    let ops: [u8; 13] = [1, 2, 3, 5, 0x10, 0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x15]
+    let code = Vec.new<u8>()
+    for _ in 0..4 {
+        code.push(0x7f)
+        code.push_bytes(draw_word(mut random).to_be_bytes())
+    }
+    let dest = code.len().to_u8()
+    let body: Vec<u8> = [0x5b]
+    let cost: u64 = 1
+    for _ in 0..random.uint_span(1, 7) {
+        let op = ops[random.pick(ops.len())]
+        let a = 0x80 + random.pick(4).to_u8()
+        let b = 0x80 + random.pick(5).to_u8()
+        let swap = 0x90 + random.pick(4).to_u8()
+        if op == 0x15 {
+            emit(mut body, [a, op, swap, 0x50])
+            cost += 11
+        } else {
+            emit(mut body, [a, b, op, swap, 0x50])
+            cost += if op == 2 || op == 5 { 16 } else { 14 }
+        }
+        body.push(0x90 + random.pick(3).to_u8())
+        cost += 3
+    }
+    random.show("body", body)
+    let count = random.uint_span(9, 20)
+    let expanded = code.clone()
+    for _ in 0..count { expanded.append_copy(body) }
+    code.append_move(move body)
+    emit(mut code, [0x60, dest, 0x56])
+    let expected = run_code(move expanded, 12 + count * cost)
+    let actual = run_code(move code, 12 + count * (cost + 11))
+    assert expected.exit == .Success && expected.gas_left == 0
+    assert actual.exit == .Exception(.OutOfGas) && actual.stack == expected.stack
+}

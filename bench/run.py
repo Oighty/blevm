@@ -104,13 +104,13 @@ def fmt_time(ns: int) -> str:
 
 
 def print_comparison(results: dict) -> None:
-    print("Median time per iteration. Ratios divide blevm time by each Rust engine's time.")
+    print("Median time per iteration. Throughput columns divide blevm Mgas/s by each Rust engine's Mgas/s; above 1.00x means blevm is faster.")
     for title, time_key, rate_key in (
         ("Wall time (pooled samples) and wall Mgas/s", "median_ns", "mgas_per_sec"),
         ("Process CPU time (round means) and compute Mgas/s", "cpu_median_ns", "compute_mgas_per_sec"),
     ):
         print(f"\n{title}\n")
-        print("| Benchmark | Exec Gas | blevm µs | evm2 µs | revm µs | blevm / evm2 | blevm / revm |"
+        print("| Benchmark | Exec Gas | blevm µs | evm2 µs | revm µs | vs evm2 | vs revm |"
               " blevm Mgas/s | evm2 Mgas/s | revm Mgas/s | blevm allocs / copies | Parity |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
         for name, row in results.items():
@@ -119,7 +119,7 @@ def print_comparison(results: dict) -> None:
             rates = " | ".join(f"{st[rate_key]:.2f}" for st in (b, e, r))
             perf = row["blevm_perf"]
             print(f"| `{name}` | {row['execution_gas_used']:,} | {times} |"
-                  f" {b[time_key]/e[time_key]:.2f}x | {b[time_key]/r[time_key]:.2f}x | {rates} |"
+                  f" {b[rate_key]/e[rate_key]:.2f}x | {b[rate_key]/r[rate_key]:.2f}x | {rates} |"
                   f" {perf['heap_allocs_per_iter']} / {perf['buffer_copies_per_iter']} | PASS |")
 
 
@@ -223,15 +223,14 @@ def main() -> int:
 
     print()
     if baseline and not args.blevm_only:
-        print("| Benchmark | Exec Gas | blevm (before) | blevm (after) | Speedup | evm2 | revm | after / evm2 | after / revm | Parity |")
-        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+        print("Wall throughput. Throughput columns divide blevm Mgas/s by each engine's Mgas/s; above 1.00x means blevm is faster.")
+        print("| Benchmark | Exec Gas | blevm | evm2 | revm | vs evm2 | vs revm | Parity |")
+        print("|---|---:|---:|---:|---:|---:|---:|---|")
         for name, row in results.items():
-            b0 = baseline[name]["engines"]["blevm"]["median_ns"]
-            b1 = row["engines"]["blevm"]["median_ns"]
-            e1 = row["engines"]["evm2"]["median_ns"]
-            r1 = row["engines"]["revm"]["median_ns"]
-            sp = b0 / b1 if b1 > 0 else 0.0
-            print(f"| `{name}` | {row['execution_gas_used']:,} | {fmt_time(b0)} | {fmt_time(b1)} | **{sp:.2f}x** | {fmt_time(e1)} | {fmt_time(r1)} | {b1/e1:.2f}x | {b1/r1:.2f}x | PASS |")
+            b1 = row["engines"]["blevm"]
+            e1 = row["engines"]["evm2"]
+            r1 = row["engines"]["revm"]
+            print(f"| `{name}` | {row['execution_gas_used']:,} | {b1['mgas_per_sec']:.2f} | {e1['mgas_per_sec']:.2f} | {r1['mgas_per_sec']:.2f} | {b1['mgas_per_sec']/e1['mgas_per_sec']:.2f}x | {b1['mgas_per_sec']/r1['mgas_per_sec']:.2f}x | PASS |")
         print()
     if not args.blevm_only:
         print_comparison(results)
