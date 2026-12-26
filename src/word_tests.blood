@@ -1,0 +1,58 @@
+namespace blevm
+
+test "signed boundaries and full-width reduction" {
+    let min = word(1).shl(255)
+    let max = uint.U256.MAX
+    assert signed_div(min, max) == min
+    assert signed_div(min, word(0)).is_zero()
+    assert signed_mod(word(7).wrapping_neg(), word(3)) == max
+    assert sign_extend(word(0), word(128)) == word(128).wrapping_neg()
+    assert sar(min, 256) == max
+    assert binary(0x1b, min, word(1))?.is_zero()
+    assert modular(8, max, max, max).is_zero()
+    assert modular(9, max, max, max.wrapping_sub(word(1))) == word(1)
+    assert exp(word(2), min).is_zero()
+}
+
+test "opcode vectors use the top word as the left operand" {
+    let vectors: Vec<(u8, u64, u64, u64)> = [
+        (1, 8, 3, 11), (2, 8, 3, 24), (3, 8, 3, 5), (4, 8, 3, 2),
+        (5, 8, 3, 2), (6, 8, 3, 2), (7, 8, 3, 2), (10, 3, 4, 81),
+        (11, 0, 0x101, 1), (0x10, 8, 3, 0), (0x11, 8, 3, 1),
+        (0x12, 3, 8, 1), (0x13, 3, 8, 0), (0x14, 8, 8, 1),
+        (0x16, 7, 5, 5), (0x17, 10, 5, 15), (0x18, 10, 5, 15),
+        (0x1a, 30, 0x1234, 0x12), (0x1b, 4, 5, 80), (0x1c, 4, 80, 5), (0x1d, 4, 80, 5),
+    ]
+    for v in vectors {
+        let code: Vec<u8> = [0x61, (v.2 >> 8).to_u8(), v.2.to_u8(), 0x60, v.1.to_u8(), v.0]
+        let r = run_code(move code, 1000)
+        assert r.exit == .Success && r.stack.len() == 1
+        assert r.stack[0] == word(v.3)
+    }
+}
+
+test "division by zero, signed comparisons and unbounded shifts" {
+    for op in [4u8, 5, 6, 7] {
+        assert binary(op, uint.U256.MAX, word(0))?.is_zero()
+    }
+    let max = uint.U256.MAX
+    assert binary(0x12, max, word(0))? == word(1)
+    assert binary(0x13, word(0), max)? == word(1)
+    assert binary(0x1a, word(32), max)?.is_zero()
+    assert binary(0x1c, max, max)?.is_zero()
+    assert binary(0x1d, max, max)? == max
+    assert binary(0x0b, max, word(128))? == word(128)
+    assert modular(8, max, max, word(0)).is_zero()
+    assert modular(9, max, max, word(0)).is_zero()
+    assert exp(word(0), word(0)) == word(1)
+    assert exp(max, max) == max
+}
+
+test "ternary operand order, unary operations and EXP byte pricing" {
+    let r = run_code([0x60, 7, 0x60, 8, 0x60, 3, 8, 0x60, 7, 0x60, 8, 0x60, 3, 9, 0x5f, 0x15, 0x5f, 0x19], 44)
+    assert r.stack == [word(4), word(3), word(1), uint.U256.MAX]
+    assert r.gas_left == 0
+    let power = run_code([0x61, 1, 0, 0x60, 2, 0x0a], 116)
+    assert power.exit == .Success && power.gas_left == 0
+    assert power.stack == [word(0)]
+}

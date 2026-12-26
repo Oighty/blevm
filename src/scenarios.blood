@@ -1,0 +1,202 @@
+namespace blevm
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Action {
+    Pending
+    Call
+    DelegateCall
+    StaticCall
+    Store
+    Transient
+    Log
+    Pay
+    Create
+    Create2
+    Batch
+    Read
+    Stop
+    Revert
+    Invalid
+    Exhaust
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Plan {
+    outer: Action = Action.Pending
+    inner: Action = Action.Pending
+    edit: Action = Action.Pending
+    leaf: Action = Action.Pending
+    middle: Action = Action.Pending
+}
+
+priv fn complete(p: Plan) -> bool {
+    p.leaf != .Pending && (p.inner == .Pending || p.middle != .Pending)
+}
+
+priv fn call_actions(mut out: Vec<Action>) {
+    out.push(.Call)
+    out.push(.DelegateCall)
+    out.push(.StaticCall)
+}
+
+@derive(Copy)
+priv struct Scenarios { weaken_static: bool }
+
+impl verify.Model<Plan, Action> for Scenarios {
+    fn init(_m: Self, mut out: Vec<Plan>) { out.push(Plan {}) }
+
+    fn actions(_m: Self, p: Plan, mut out: Vec<Action>) {
+        if p.outer == .Pending {
+            call_actions(mut out)
+        } else if p.edit == .Pending {
+            if p.inner == .Pending { call_actions(mut out) }
+            out.push(.Store)
+            out.push(.Transient)
+            out.push(.Log)
+            out.push(.Pay)
+            out.push(.Create)
+            out.push(.Create2)
+            out.push(.Batch)
+            out.push(.Read)
+        } else if !complete(p) {
+            out.push(.Stop)
+            out.push(.Revert)
+            out.push(.Invalid)
+            out.push(.Exhaust)
+        }
+    }
+
+    fn step(_m: Self, p: Plan, a: Action) -> Option<Plan> {
+        if p.outer == .Pending { return .Some(Plan { outer: a, ..p }) }
+        if a is .Call | .DelegateCall | .StaticCall { return .Some(Plan { inner: a, ..p }) }
+        if p.edit == .Pending { return .Some(Plan { edit: a, ..p }) }
+        if p.leaf == .Pending { return .Some(Plan { leaf: a, ..p }) }
+        .Some(Plan { middle: a, ..p })
+    }
+
+    fn check(m: Self, p: Plan, mut broken: Vec<verify.FailureId>) {
+        if !complete(p) { return }
+        let result = play(p, m.weaken_static)
+        if audit(p, result) is .Some(law) {
+            broken.push(verify.FailureId.invariant("frame", .Custom(law)))
+        }
+    }
+}
+
+priv fn frame_proof(weaken_static: bool) -> verify.Proof<Action> {
+    let model = Scenarios { weaken_static }
+    verify.spec<Scenarios, Plan, Action>(model).try_explore(.{ name: "calls" }).verdict
+}
+
+priv fn emit(mut code: Vec<u8>, bytes: [u8]) {
+    for byte in bytes { code.push(byte) }
+}
+
+priv fn invoke(kind: Action, target: u8, weaken_static: bool) -> Vec<u8> {
+    let code: Vec<u8> = [0x5f, 0x5f, 0x5f, 0x5f]
+    let op: u8 = if kind == .DelegateCall { 0xf4 }
+        else if kind == .StaticCall && !weaken_static { 0xfa }
+        else { 0xf1 }
+    if op == 0xf1 { code.push(0x5f) }
+    emit(mut code, [0x60, target, 0x5a, op])
+    code
+}
+
+priv fn finish_code(mut code: Vec<u8>, exit: Action) {
+    match exit {
+        .Revert => emit(mut code, [0x5f, 0x5f, 0xfd]),
+        .Exhaust => emit(mut code, [0x5f, 0x19, 0x51]),
+        .Invalid => code.push(0xfe),
+        _ => code.push(0),
+    }
+}
+
+priv fn leaf_code(edit: Action, exit: Action) -> Vec<u8> {
+    let code: Vec<u8> = []
+    if edit is .Store | .Batch { emit(mut code, [0x60, 1, 0x5f, 0x55]) }
+    if edit is .Transient | .Batch { emit(mut code, [0x60, 2, 0x5f, 0x5d]) }
+    if edit is .Log | .Batch { emit(mut code, [0x60, 3, 0x5f, 0x5f, 0xa1]) }
+    if edit is .Pay | .Batch {
+        emit(mut code, [0x5f, 0x5f, 0x5f, 0x5f, 0x60, 1, 0x60, 0x40, 0x5a, 0xf1])
+    }
+    if edit == .Create { emit(mut code, [0x5f, 0x5f, 0x5f, 0xf0]) }
+    if edit == .Create2 { emit(mut code, [0x5f, 0x5f, 0x5f, 0x5f, 0xf5]) }
+    if edit == .Read { emit(mut code, [0x5f, 0x54]) }
+    finish_code(mut code, exit)
+    code
+}
+
+priv fn play(p: Plan, weaken_static: bool) -> Receipt {
+    let db = journal.World {}
+    for i in 1..=3 { db.balances.insert(word(16 * i), word(4)) }
+    db.code.insert(word(16), invoke(p.outer, 32, weaken_static))
+    let leaf = leaf_code(p.edit, p.leaf)
+    if p.inner == .Pending {
+        db.code.insert(word(32), move leaf)
+    } else {
+        let middle = invoke(p.inner, 48, weaken_static)
+        finish_code(mut middle, p.middle)
+        db.code.insert(word(32), move middle)
+        db.code.insert(word(48), move leaf)
+    }
+    provide { Recording, InMemory(db) } {
+        execute(Env {}, Message { account: word(16) }, 2_000_000, [])
+    }
+}
+
+priv fn expected_exit(a: Action) -> Exit {
+    match a {
+        .Revert => .Revert,
+        .Exhaust => .Exception(.OutOfGas),
+        .Invalid => .Exception(.InvalidOpcode(0xfe)),
+        _ => .Success,
+    }
+}
+
+priv fn audit(p: Plan, r: Receipt) -> Option<str> {
+    if r.trace.static_violation { return .Some("write before static rollback") }
+    let nested = p.inner != .Pending
+    let restricted = p.outer == .StaticCall || p.inner == .StaticCall
+    let denied = restricted && p.edit != .Read
+    let leaf = if denied { Exit.Exception(.WriteProtected) } else { expected_exit(p.leaf) }
+    let outer = if nested { expected_exit(p.middle) } else { leaf }
+    let kept = leaf == .Success && outer == .Success
+    let owner = if nested && p.inner != .DelegateCall { word(48) }
+        else if p.outer == .DelegateCall { word(16) } else { word(32) }
+    let k = journal.Slot { account: owner, key: word(0) }
+    let d = r.changes
+    let stored = kept && (p.edit is .Store | .Batch)
+    let transient = kept && (p.edit is .Transient | .Batch)
+    let logged = kept && (p.edit is .Log | .Batch)
+    let paid = kept && (p.edit is .Pay | .Batch)
+    let created = kept && (p.edit is .Create | .Create2)
+    if stored != d.storage.contains(k) || d.storage.len() != (if stored { 1 } else { 0 }) {
+        return .Some(if restricted { "static storage" } else { "storage rollback" })
+    }
+    if stored && d.storage.lookup(k) != .Some(word(1)) { return .Some("slot value") }
+    if transient != d.transient.contains(k) || d.transient.len() != (if transient { 1 } else { 0 }) {
+        return .Some("transient rollback")
+    }
+    if transient && d.transient.lookup(k) != .Some(word(2)) { return .Some("transient value") }
+    if d.logs.len() != (if logged { 1 } else { 0 }) { return .Some("log rollback") }
+    if logged && d.logs[0].emitter != owner { return .Some("emitter") }
+    if d.balances.len() != (if paid { 2 } else { 0 }) { return .Some("value rollback") }
+    if paid && (d.balances.lookup(owner) != .Some(word(3)) || d.balances.lookup(word(64)) != .Some(word(1))) {
+        return .Some("payment")
+    }
+    if d.code.len() != (if created { 1 } else { 0 }) || d.nonces.len() != (if created { 2 } else { 0 }) {
+        return .Some("creation rollback")
+    }
+    if !d.accounts.contains(word(32)) || d.accounts.contains(word(48)) != (nested && outer == .Success)
+        || d.accounts.contains(word(64)) != paid || d.slots.contains(k) != (stored || (kept && p.edit == .Read)) {
+        return .Some("access rollback")
+    }
+    if r.exit != .Success || r.stack.len() != 1 || r.stack[0] != flag(outer == .Success) {
+        return .Some("call status")
+    }
+    let depth: u64 = if nested { 2 } else { 1 }
+    if !r.trace.exits.contains((depth, leaf)) || !r.trace.exits.contains((1, outer)) {
+        return .Some("frame exit")
+    }
+    .None
+}

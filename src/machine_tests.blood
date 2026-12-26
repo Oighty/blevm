@@ -1,0 +1,127 @@
+namespace blevm
+
+test "memory charge crosses the first quadratic threshold" {
+    let f = frame(Message { account: word(1) }, 100, [], [])
+    f.stack.push(word(1))?
+    f.stack.push(word(735))?
+    memory_op(mut f, 0x53)?
+    assert f.gas == 27
+    assert f.memory.len() == 736
+    assert f.memory[735] == 1
+}
+
+priv fn run_code(move bytes: Vec<u8>, gas: u64) -> Receipt {
+    let db = journal.World {}
+    db.code.insert(word(16), move bytes)
+    provide { Silent } {
+        transact(mut db, Env {}, Message { account: word(16) }, gas, [])
+    }
+}
+
+test "run arithmetic through the dispatcher" {
+    let r = run_code([0x60, 3, 0x60, 5, 3], 9)
+    assert r.exit is .Success
+    assert r.stack[0] == word(2)
+    assert r.gas_left == 0
+}
+
+test "every PUSH width advances past immediates and truncated pushes pad on the right" {
+    for n in 0..=32 {
+        let code: Vec<u8> = [0x5f + n.to_u8()]
+        for _ in 0..n { code.push(0xff) }
+        code.push(0x58)
+        let r = run_code(move code, 5)
+        assert r.stack == [uint.U256.MAX.shr(256 - 8 * n), word(n + 1)]
+    }
+    let truncated = run_code([0x62, 0xab], 3)
+    assert truncated.stack == [word(0xab0000)]
+}
+
+test "all DUP and SWAP depths check exactly the required inputs" {
+    for n in 1..=16 {
+        let code: Vec<u8> = []
+        for i in 0..n { emit(mut code, [0x60, i.to_u8()]) }
+        let short = code.clone()
+        short.push(0x8f + n.to_u8())
+        assert run_code(move short, 100).exit == .Exception(.Underflow)
+        code.push(0x7f + n.to_u8())
+        code.push(0x60)
+        code.push(42)
+        code.push(0x8f + n.to_u8())
+        let r = run_code(move code, 100)
+        assert r.exit == .Success && r.stack.len() == n + 2
+        assert r.stack[1] == word(42)
+        assert r.stack[n + 1] == word(if n == 1 { 0 } else { 1 })
+        if n > 1 { assert r.stack[n] == word(0) }
+        let insufficient = Vec.filled<u8>(n - 1, 0x5f)
+        insufficient.push(0x7f + n.to_u8())
+        assert run_code(move insufficient, 100).exit == .Exception(.Underflow)
+    }
+}
+
+test "stack overflow and underflow burn the frame" {
+    let full = Vec.filled<u8>(1024, 0x5f)
+    assert run_code(full.clone(), 2048).stack.len() == 1024
+    let dup = full.clone()
+    dup.push(0x80)
+    assert run_code(move dup, 5000).exit == .Exception(.Overflow)
+    full.push(0x5f)
+    let overflow = run_code(move full, 5000)
+    assert overflow.exit == .Exception(.Overflow) && overflow.gas_left == 0
+    assert run_code([0x50], 100).exit == .Exception(.Underflow)
+    assert run_code([0x5f, 0x50], 4).stack.is_empty()
+}
+
+test "jumps reject data, full-width destinations and unknown opcodes" {
+    assert run_code([0x60, 4, 0x56, 0x60, 0x5b], 100).exit == .Exception(.BadJump)
+    assert run_code([0x5f, 0x19, 0x56], 100).exit == .Exception(.BadJump)
+    assert run_code([0x5f, 0x60, 0xff, 0x57], 15).exit == .Success
+    let taken = run_code([0x60, 1, 0x60, 6, 0x57, 0xfe, 0x5b, 0x58, 0x5a], 25)
+    assert taken.stack == [word(7), word(4)]
+    assert run_code([0x5b, 0x5f, 0x56], 100).exit == .Exception(.OutOfGas)
+    assert run_code([0xfe], 100).exit == .Exception(.InvalidOpcode(0xfe))
+    assert run_code([0x0c], 100).exit == .Exception(.InvalidOpcode(0x0c))
+}
+
+test "overlapping MCOPY behaves like memmove in both directions" {
+    let code: Vec<u8> = [
+        0x63, 1, 2, 3, 4, 0x5f, 0x52,
+        0x60, 4, 0x60, 28, 0x60, 29, 0x5e,
+        0x60, 5, 0x60, 28, 0x60, 26, 0x5e,
+        0x59, 0x5f, 0x51,
+    ]
+    let r = run_code(move code, 100)
+    assert r.memory.slice(26, 33) == [1u8, 1, 2, 3, 4, 3, 4]
+    assert r.stack == [word(64), word(0x010102030403)]
+    assert r.gas_left == 49
+}
+
+test "empty copies and returns ignore huge memory offsets but returndata bounds remain strict" {
+    let empty = run_code([0x5f, 0x5f, 0x19, 0x80, 0x5e, 0x5f, 0x5f, 0x19, 0xf3], 100)
+    assert empty.exit == .Success && empty.memory.is_empty()
+    assert run_code([0x5f, 0x60, 1, 0x5f, 0x3e], 100).exit == .Exception(.ReturnDataBounds)
+    assert run_code([0x5f, 0x19, 0x51], 100).exit == .Exception(.OutOfGas)
+    assert run_code([0x60, 32, 0x51], 11).exit == .Exception(.OutOfGas)
+}
+
+test "code copy fills past EOF and calldata is big endian" {
+    let db = journal.World {}
+    db.code.insert(word(16), [
+        0x36, 0x38, 0x60, 1, 0x35, 0x5f, 0x19, 0x35,
+        0x60, 4, 0x60, 18, 0x5f, 0x39,
+        0x60, 5, 0x5f, 0x60, 4, 0x37,
+    ])
+    let r = provide { Silent } {
+        transact(mut db, Env {}, Message { account: word(16) }, 100, [0xaa, 0xbb, 0xcc])
+    }
+    assert r.stack == [word(3), word(20), word(0xbbcc).shl(240), word(0)]
+    assert r.memory.slice(0, 9) == [4u8, 0x37, 0, 0, 0xaa, 0xbb, 0xcc, 0, 0]
+}
+
+test "Ethereum Keccak padding, input and per-word cost" {
+    let empty = run_code([0x5f, 0x5f, 0x20], 34)
+    assert empty.stack[0] == uint.U256.parse_hex("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")?
+    let abc = run_code([0x62, 97, 98, 99, 0x5f, 0x52, 0x60, 3, 0x60, 29, 0x20], 53)
+    assert abc.stack[0] == uint.U256.parse_hex("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45")?
+    assert abc.gas_left == 0
+}

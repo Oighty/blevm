@@ -1,0 +1,113 @@
+namespace blevm
+
+priv const MAX_DEPTH: u64 = 1024
+
+@derive(Copy)
+priv struct Loan { parent: u64, child: u64 }
+
+priv fn lend(gas: u64, request: u64, paying: bool) -> Loan fails { Fault } {
+    let available = remaining(gas, if paying { 9000 } else { 0 })?
+    let sent = forwarded(available, request)
+    let stipend: u64 = if paying { 2300 } else { 0 }
+    Loan { parent: available - sent, child: sent + stipend }
+}
+
+priv fn prepare_call(mut f: Frame, mut d: journal.Delta, depth: u64, op: u8) -> Option<Frame>
+    needs { Host } fails { Fault }
+{
+    let request = f.stack.pop()?.to_u64_saturating()
+    let target = address(f.stack.pop()?)
+    let value = if op == 0xf1 || op == 0xf2 { f.stack.pop()? } else { uint.U256.ZERO }
+    if op == 0xf1 && !value.is_zero() { writable(f.msg)? }
+    let args = pop_area(mut f)?
+    let dest = pop_area(mut f)?
+    spend(mut f, access(mut d, target))?
+    let code = code_at(d, target)
+    if op == 0xf1 && !value.is_zero() && empty_account(d, target, code) {
+        spend(mut f, 25000)?
+    }
+    let loan = lend(f.gas, request, !value.is_zero())?
+    f.gas = loan.parent
+    f.last.clear()
+    f.stack.push(uint.U256.ZERO)?
+    if depth >= MAX_DEPTH || balance(d, f.msg.account) < value {
+        f.gas += loan.child
+        return .None
+    }
+    let msg = match op {
+        0xf4 => f.msg.clone(),
+        0xf2 => Message { account: f.msg.account, caller: f.msg.account, value, read_only: f.msg.read_only },
+        _ => Message { account: target, caller: f.msg.account, value, read_only: f.msg.read_only || op == 0xfa },
+    }
+    let input = f.memory.slice(args.start, args.start + args.size)
+    let child = frame(move msg, loan.child, move code, move input)
+    if op == 0xf1 { child.payment = value }
+    child.destination = dest
+    .Some(child)
+}
+
+/// RLP([sender, nonce]) is always a short list for a 64-bit account nonce.
+priv fn create_address(sender: uint.U256, sequence: u64) -> uint.U256 {
+    let data = std.bytes.Bytes.new()
+    let n = word(sequence).byte_len()
+    data.push_byte(if sequence < 128 { 0xd6 } else { 0xd6 + n.to_u8() })
+    data.push_byte(0x94)
+    let account = sender.to_be_bytes()
+    data.push_bytes(account[12..])
+    if sequence == 0 {
+        data.push_byte(0x80)
+    } else if sequence < 128 {
+        data.push_byte(sequence.to_u8())
+    } else {
+        data.push_byte(0x80 + n.to_u8())
+        let bytes = word(sequence).to_be_bytes()
+        data.push_bytes(bytes[32 - n..])
+    }
+    address(hash_bytes(data))
+}
+
+priv fn create2_address(sender: uint.U256, salt: uint.U256, init: [u8]) -> uint.U256 {
+    let data = std.bytes.Bytes.new()
+    data.push_byte(0xff)
+    let account = sender.to_be_bytes()
+    data.push_bytes(account[12..])
+    data.push_bytes(salt.to_be_bytes())
+    data.push_bytes(std.crypto.keccak256(init))
+    address(hash_bytes(data))
+}
+
+priv fn prepare_create(mut f: Frame, mut d: journal.Delta, depth: u64, salted: bool) -> Option<Frame>
+    needs { Host } fails { Fault }
+{
+    writable(f.msg)?
+    let value = f.stack.pop()?
+    let args = pop_area(mut f)?
+    let salt = if salted { f.stack.pop()? } else { uint.U256.ZERO }
+    if args.size > 49152 { fail .OutOfGas }
+    spend(mut f, 32000 + words(args.size) * if salted { 8 } else { 2 })?
+    f.last.clear()
+    f.stack.push(uint.U256.ZERO)?
+    let sender = f.msg.account
+    let sequence = nonce(d, sender)
+    if depth >= MAX_DEPTH || balance(d, sender) < value || sequence == std.u64.MAX { return .None }
+
+    let init = f.memory.slice(args.start, args.start + args.size)
+    let target = if salted { create2_address(sender, salt, init) } else { create_address(sender, sequence) }
+    d.nonce(sender, sequence + 1)
+    let _ = d.touch(target)
+    let sent = forwarded(f.gas, std.u64.MAX)
+    spend(mut f, sent)?
+    if nonce(d, target) != 0 || !code_at(d, target).is_empty() { return .None }
+    let msg = Message { account: target, caller: sender, value }
+    let child = frame(move msg, sent, move init, [])
+    child.payment = value
+    child.creating = true
+    .Some(child)
+}
+
+priv fn deposit(mut f: Frame, mut d: journal.Delta) fails { Fault } {
+    if f.output.len() > 24576 || (!f.output.is_empty() && f.output[0] == 0xef) { fail .InvalidCode }
+    let fee = 200 * f.output.len()
+    spend(mut f, fee)?
+    d.deploy(f.msg.account, std.mem.take(mut f.output))
+}

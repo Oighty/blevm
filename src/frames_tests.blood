@@ -1,0 +1,159 @@
+namespace blevm
+
+priv fn pair(move parent: Vec<u8>, move child: Vec<u8>) -> journal.World {
+    let db = journal.World {}
+    db.code.insert(word(16), move parent)
+    db.code.insert(word(32), move child)
+    db.balances.insert(word(16), word(7))
+    db
+}
+
+priv fn run_pair(mut db: journal.World) -> Receipt {
+    provide { Recording } {
+        transact(mut db, Env {}, Message { account: word(16) }, 200000, [])
+    }
+}
+
+test "CALL returns only the available prefix and preserves full return data on revert" {
+    for op in [0xf3u8, 0xfd] {
+        let db = pair([
+            0x60, 0xee, 0x60, 2, 0x53,
+            0x60, 2, 0x5f, 0x5f, 0x5f, 0x5f, 0x60, 32, 0x5a, 0xf1,
+            0x3d, 0x60, 3, 0x5f, 0x60, 4, 0x3e,
+        ], [0x62, 1, 2, 3, 0x5f, 0x52, 0x60, 3, 0x60, 29, op])
+        let r = run_pair(mut db)
+        assert r.exit == .Success
+        assert r.stack == [flag(op == 0xf3), word(3)]
+        assert r.memory.slice(0, 7) == [1u8, 2, 0xee, 0, 1, 2, 3]
+    }
+    let db = pair([0x60, 0xee, 0x60, 1, 0x53, 0x60, 2, 0x5f, 0x5f, 0x5f, 0x5f, 0x60, 32, 0x5a, 0xf1],
+        [0x60, 1, 0x5f, 0xf3])
+    let r = run_pair(mut db)
+    assert r.memory[1] == 0xee
+}
+
+test "value transfer buys exactly the stipend and insufficient funds fail locally" {
+    for value in [1u8, 8] {
+        let db = pair([0x5f, 0x5f, 0x5f, 0x5f, 0x60, value, 0x60, 32, 0x5f, 0xf1], [0x5a, 0x00])
+        let r = run_pair(mut db)
+        assert r.exit == .Success && r.stack == [flag(value == 1)]
+        if value == 1 {
+            assert r.trace.steps[8].depth == 1 && r.trace.steps[8].gas == 2300
+            assert r.gas_left == 200000 - 16 - 2600 - 9000 + 2298
+            assert db.balances.lookup(word(32)) == .Some(word(1))
+        } else {
+            assert r.trace.exits.len() == 1
+            assert r.gas_left == 200000 - 16 - 2600 - 9000 + 2300
+            assert db.balances.lookup(word(16)) == .Some(word(7))
+        }
+    }
+}
+
+test "cold call forwards all but one sixty-fourth and new account costs apply once" {
+    let db = pair(invoke(.Call, 32, false), [0])
+    let r = run_pair(mut db)
+    let available: u64 = 200000 - 15 - 2600
+    assert r.gas_left == available
+    assert r.trace.steps[8].gas == available - available / 64
+    let pay: Vec<u8> = [0x5f, 0x5f, 0x5f, 0x5f, 0x60, 1, 0x60, 48, 0x5f, 0xf1]
+    pay.append_copy(pay.clone())
+    db.code.insert(word(16), move pay)
+    let second = run_pair(mut db)
+    assert second.gas_left == 200000 - 32 - 2600 - 100 - 25000 - 2 * (9000 - 2300)
+    assert db.balances.lookup(word(48)) == .Some(word(2))
+}
+
+test "delegatecall preserves caller, value, address and storage owner" {
+    let db = pair(invoke(.DelegateCall, 32, false), [0x33, 0x5f, 0x55, 0x30, 0x60, 1, 0x55, 0x34, 0x60, 2, 0x55])
+    db.balances.insert(word(99), word(10))
+    let msg = Message { account: word(16), caller: word(99), value: word(5) }
+    let r = provide { Silent } { transact(mut db, Env {}, msg, 200000, []) }
+    assert r.stack == [word(1)]
+    let expected: Vec<u64> = [99, 16, 5]
+    for i in 0..3 {
+        assert db.storage.lookup(journal.Slot { account: word(16), key: word(i) }) == .Some(word(expected[i]))
+    }
+    assert db.balances.lookup(word(16)) == .Some(word(12))
+    assert db.balances.lookup(word(32)).is_none()
+}
+
+test "child failure rolls back payment, refund and warm accesses while target stays warm" {
+    for last in [0xfdu8, 0xfe, 0x51] {
+        let code: Vec<u8> = [
+            0x5f, 0x5f, 0x55, 0x60, 9, 0x5f, 0x5d, 0x60, 77, 0x31, 0x5f, 0x5f, 0xa0,
+        ]
+        if last == 0x51 { emit(mut code, [0x5f, 0x19]) } else { emit(mut code, [0x5f, 0x5f]) }
+        code.push(last)
+        let db = pair([0x5f, 0x5f, 0x5f, 0x5f, 0x60, 3, 0x60, 32, 0x5a, 0xf1, 0x3d], move code)
+        let k = journal.Slot { account: word(32), key: word(0) }
+        db.storage.insert(k, word(5))
+        let r = run_pair(mut db)
+        assert r.exit == .Success && r.stack == [word(0), word(0)]
+        assert r.changes.accounts.contains(word(32)) && !r.changes.accounts.contains(word(77))
+        assert !r.changes.slots.contains(k) && r.changes.refund == 0
+        assert r.changes.transient.is_empty() && r.changes.logs.is_empty()
+        assert db.storage.lookup(k) == .Some(word(5))
+        assert db.balances.lookup(word(16)) == .Some(word(7))
+        if last == 0xfd { assert r.gas_left > 150000 } else { assert r.gas_left < 3000 }
+    }
+}
+
+priv layer BreakOn(opcode: u8): Tracer needs { Tracer } {
+    fn before(mut trace: Trace, step: Step) fails { Fault } {
+        Tracer.before(mut trace, step)?
+        if step.depth == 1 && step.op == opcode { fail .Injected }
+    }
+
+    ..
+}
+
+test "an adversarial trace layer faults after writes, before STOP" {
+    let db = pair(invoke(.Call, 32, false), leaf_code(.Batch, .Stop))
+    db.balances.insert(word(32), word(8))
+    let r = provide { Recording, BreakOn(0) } {
+        transact(mut db, Env {}, Message { account: word(16) }, 200000, [])
+    }
+    assert r.trace.exits.contains((1, Exit.Exception(.Injected)))
+    assert r.stack == [word(0)]
+    assert db.storage.is_empty() && r.changes.transient.is_empty()
+    assert r.changes.balances.is_empty() && r.changes.logs.is_empty()
+}
+
+test "explicit frame stack reaches depth 1024 and refuses another child" {
+    let code = invoke(.Call, 16, false)
+    code.push(0x00)
+    let db = journal.World {}
+    db.code.insert(word(16), move code)
+    let r = provide { Recording } {
+        execute_recorded(db)
+    }
+    assert r.exit == .Success && r.stack == [word(1)]
+    assert r.trace.exits.len() == 1025
+    assert r.trace.exits[0] == (1024, Exit.Success)
+    assert r.trace.steps[1024 * 8 + 8].depth == 1024
+}
+
+priv fn execute_recorded(db: journal.World) -> Receipt needs { Tracer } {
+    provide { InMemory(db) } {
+        execute(Env {}, Message { account: word(16) }, 1_000_000_000_000_000, [])
+    }
+}
+
+priv layer RejectSlot(key: uint.U256): Host needs { Host } {
+    fn storage(slot: journal.Slot) -> uint.U256 fails { Fault } {
+        if slot.key == key { fail .Injected }
+        Host.storage(slot)?
+    }
+    ..
+}
+
+test "a failing storage host unwinds a child after an earlier accepted write" {
+    let db = pair(invoke(.Call, 32, false), [0x60, 1, 0x5f, 0x55, 0x60, 2, 0x54])
+    let rejected = word(2)
+    let r = provide { InMemory(db), RejectSlot(rejected), Recording } {
+        execute(Env {}, Message { account: word(16) }, 100000, [])
+    }
+    assert r.trace.exits.contains((1, Exit.Exception(.Injected)))
+    assert r.exit == .Success && r.stack == [word(0)]
+    assert r.changes.storage.is_empty() && r.changes.slots.is_empty()
+}

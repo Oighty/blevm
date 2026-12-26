@@ -1,0 +1,174 @@
+namespace blevm
+
+test "storage warm/cold prices, dirty resets and refunds" {
+    let r = run_code([0x5f, 0x54, 0x5f, 0x54, 0x60, 5, 0x5f, 0x55, 0x5f, 0x5f, 0x55], 30000)
+    assert r.gas_left == 30000 - 13 - 2100 - 100 - 20000 - 100
+    assert r.changes.refund == 19900
+    let db = pair([0x5f, 0x5f, 0x55, 0x60, 5, 0x5f, 0x55], [])
+    let slot = journal.Slot { account: word(16), key: word(0) }
+    db.storage.insert(slot, word(5))
+    let reset = run_pair(mut db)
+    assert reset.gas_left == 200000 - 9 - 5000 - 100
+    assert reset.changes.refund == 2800 && db.storage.lookup(slot) == .Some(word(5))
+    db.code.insert(word(16), [0x5f, 0x5f, 0x55])
+    let clear = run_pair(mut db)
+    assert clear.changes.refund == 4800 && !db.storage.contains(slot)
+    assert run_code([0x5f, 0x5f, 0x55], 2304).exit == .Exception(.OutOfGas)
+    assert run_code([0x5f, 0x5f, 0x55], 2305).gas_left == 101
+}
+
+test "only persistent state crosses transaction boundaries" {
+    let db = pair([0x60, 7, 0x5f, 0x55, 0x60, 8, 0x5f, 0x5d, 0x5f, 0x5c], [])
+    let first = run_pair(mut db)
+    assert first.stack == [word(8)]
+    assert first.gas_left == 200000 - 12 - 22100 - 200
+    db.code.insert(word(16), [0x5f, 0x54, 0x5f, 0x5c])
+    let second = run_pair(mut db)
+    assert second.stack == [word(7), word(0)]
+    assert second.gas_left == 200000 - 4 - 2100 - 100
+}
+
+test "block environment and address truncation use the host snapshot" {
+    let db = pair([
+        0x30, 0x32, 0x33, 0x34, 0x3a, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+        0x60, 44, 0x40, 0x60, 43, 0x40, 0x43, 0x40, 0x5f, 0x19, 0x40,
+        0x60, 32, 0x31, 0x60, 32, 0x31,
+    ], [])
+    db.hashes.insert(44, word(123))
+    db.hashes.insert(43, word(124))
+    db.hashes.insert(300, word(125))
+    db.balances.insert(word(99), word(10))
+    db.balances.insert(word(32), word(55))
+    let env = Env { origin: word(98), coinbase: word(20), timestamp: 42, number: 300,
+        prev_randao: uint.U256.MAX, gas_limit: 1000000, chain_id: word(7), base_fee: word(3), gas_price: word(9) }
+    let msg = Message { account: word(16).set_bit(160), caller: word(99), value: word(1) }
+    let r = provide { Silent } { transact(mut db, env, msg, 10000, []) }
+    assert r.stack == [
+        word(16), word(98), word(99), word(1), word(9), word(20), word(42), word(300),
+        uint.U256.MAX, word(1000000), word(7), word(8), word(3),
+        word(123), word(0), word(0), word(0), word(55), word(55),
+    ]
+    assert r.gas_left == 10000 - 29 - 80 - 13 - 6 - 2700
+}
+
+test "LOG0 through LOG4 capture byte slices and topics in pop order" {
+    for n in 0..=4 {
+        let code: Vec<u8> = [0x60, 42, 0x5f, 0x53]
+        for i in 0..n { emit(mut code, [0x60, (n - i).to_u8()]) }
+        emit(mut code, [0x60, 1, 0x5f, 0xa0 + n.to_u8()])
+        let r = run_code(move code, 3000)
+        let entry = r.changes.logs[0]
+        assert entry.emitter == word(16) && entry.data == [42u8]
+        assert entry.topics.len() == n
+        for i in 0..n { assert entry.topics[i] == word(i + 1) }
+        assert r.gas_left == 3000 - 16 - 3 * n - 375 * (n + 1) - 8
+    }
+}
+
+test "creation addresses match known RLP and EIP-1014 vectors" {
+    assert create_address(word(0), 0) == uint.U256.parse_hex("bd770416a3345f91e4b34576cb804a576fa48eb1")?
+    assert create2_address(word(0), word(0), [0]) == uint.U256.parse_hex("4d1a2e2bb4f88f0250f26ffff098b0b30b26bf38")?
+}
+
+priv fn deploy_code(salted: bool) -> Vec<u8> {
+    let code: Vec<u8> = [0x67, 0x60, 0x5f, 0x5f, 0x53, 0x60, 1, 0x5f, 0xf3, 0x5f, 0x52]
+    if salted { code.push(0x5f) }
+    emit(mut code, [0x60, 8, 0x60, 24, 0x5f, if salted { 0xf5 } else { 0xf0 }])
+    code
+}
+
+test "CREATE and CREATE2 meter initcode and deposit executable runtime bytes" {
+    for salted in [false, true] {
+        let db = pair(deploy_code(salted), [])
+        let r = run_pair(mut db)
+        let target = r.stack[0]
+        assert target != word(0)
+        assert r.gas_left == 200000 - 32237 - if salted { 8 } else { 0 }
+        assert db.nonces.lookup(word(16)) == .Some(1) && db.nonces.lookup(target) == .Some(1)
+        assert db.code.lookup(target) == .Some([0x5fu8])
+        let again = provide { Silent } { transact(mut db, Env {}, Message { account: target }, 2, []) }
+        assert again.stack == [word(0)]
+        if salted {
+            let collision = run_pair(mut db)
+            assert collision.stack == [word(0)]
+            assert db.nonces.lookup(word(16)) == .Some(2)
+        }
+    }
+}
+
+test "a reverted constructor returns bytes and consumes only the creator nonce" {
+    let code = deploy_code(false)
+    code[8] = 0xfd
+    code.push(0x3d)
+    let db = pair(move code, [])
+    let r = run_pair(mut db)
+    assert r.stack == [word(0), word(1)]
+    assert r.changes.code.is_empty() && r.changes.nonces.len() == 1
+    assert db.nonces.lookup(word(16)) == .Some(1)
+}
+
+test "root revert unwinds descendants and payment while retaining the reason" {
+    let code = invoke(.Call, 32, false)
+    emit(mut code, [0x60, 42, 0x5f, 0x53, 0x60, 1, 0x5f, 0xfd])
+    let db = pair(move code, leaf_code(.Batch, .Stop))
+    db.balances.insert(word(32), word(4))
+    db.balances.insert(word(99), word(1))
+    let msg = Message { account: word(16), caller: word(99), value: word(1) }
+    let r = provide { Recording } { transact(mut db, Env {}, msg, 300000, []) }
+    assert r.exit == .Revert && r.output == [42u8] && r.gas_left > 0
+    assert db.balances.lookup(word(99)) == .Some(word(1))
+    assert db.balances.lookup(word(32)) == .Some(word(4))
+    assert db.storage.is_empty() && r.changes.transient.is_empty() && r.changes.logs.is_empty()
+    assert !r.changes.accounts.contains(word(32)) && r.changes.slots.is_empty()
+}
+
+test "external code observes account existence and copy padding" {
+    let db = pair([
+        0x60, 32, 0x3b, 0x60, 32, 0x3f,
+        0x60, 3, 0x60, 1, 0x5f, 0x60, 32, 0x3c,
+        0x60, 33, 0x3f, 0x60, 34, 0x3f,
+    ], [0xaa, 0xbb])
+    db.balances.insert(word(34), word(1))
+    let r = run_pair(mut db)
+    assert r.stack == [word(2), hash_bytes([0xaa, 0xbb]), word(0), hash_bytes([])]
+    assert r.memory.slice(0, 3) == [0xbbu8, 0, 0]
+    assert r.gas_left == 200000 - 3 * 2600 - 2 * 100 - 23 - 6
+}
+
+test "blob hashes are indexed by full-width words" {
+    let db = pair([0x5f, 0x49, 0x5f, 0x19, 0x49, 0x4a], [])
+    let env = Env { blob_hashes: [word(1)], blob_base_fee: word(2) }
+    let r = provide { Silent } { transact(mut db, env, Message { account: word(16) }, 15, []) }
+    assert r.stack == [word(1), word(0), word(2)] && r.gas_left == 0
+}
+
+test "CALLCODE uses self as caller and owner without moving funds" {
+    let db = pair([0x5f, 0x5f, 0x5f, 0x5f, 0x60, 3, 0x60, 32, 0x5a, 0xf2], [0x33, 0x34, 1, 0x5f, 0x55])
+    let r = run_pair(mut db)
+    assert r.stack == [word(1)] && r.changes.balances.is_empty()
+    assert db.storage.lookup(journal.Slot { account: word(16), key: word(0) }) == .Some(word(19))
+}
+
+test "SELFDESTRUCT pays out but preserves old code, and static frames cannot destroy" {
+    let db = pair([0x60, 32, 0xff, 0xfe], [])
+    let r = run_pair(mut db)
+    assert r.exit == .Success && r.gas_left == 200000 - 7603 - 25000
+    assert db.code.contains(word(16)) && db.balances.lookup(word(32)) == .Some(word(7))
+    let guarded = pair(invoke(.StaticCall, 32, false), [0x5f, 0xff])
+    let denied = run_pair(mut guarded)
+    assert denied.trace.exits.contains((1, Exit.Exception(.WriteProtected)))
+}
+
+test "SELFDESTRUCT in initcode deletes at settlement and the whole effect can revert" {
+    for reverting in [false, true] {
+        let code: Vec<u8> = [0x62, 0x60, 32, 0xff, 0x5f, 0x52, 0x60, 3, 0x60, 29, 0x60, 1, 0xf0]
+        if reverting { emit(mut code, [0x5f, 0x5f, 0xfd]) }
+        let db = pair(move code, [])
+        let r = run_pair(mut db)
+        let target = create_address(word(16), 0)
+        assert r.stack == [target]
+        assert !db.nonces.contains(target) && !db.code.contains(target)
+        assert r.changes.deleted.contains(target) == !reverting
+        assert (db.balances.lookup(word(32)) ?? word(0)) == flag(!reverting)
+    }
+}

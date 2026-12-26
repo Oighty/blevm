@@ -1,0 +1,181 @@
+namespace journal
+
+@derive(Copy, Eq, Hash)
+pub struct Slot { pub account: uint.U256, pub key: uint.U256 }
+
+@derive(Eq)
+pub struct Log {
+    pub emitter: uint.U256
+    pub topics: Vec<uint.U256>
+    pub data: Vec<u8>
+}
+
+pub struct World {
+    pub balances: Map<uint.U256, uint.U256> = []
+    pub storage: Map<Slot, uint.U256> = []
+    pub nonces: Map<uint.U256, u64> = []
+    pub code: Map<uint.U256, Vec<u8>> = []
+    pub hashes: Map<u64, uint.U256> = []
+}
+
+@derive(Copy)
+priv enum Undo {
+    Balance(uint.U256, Option<uint.U256>)
+    Nonce(uint.U256, Option<u64>)
+    Deploy(uint.U256)
+    Creation(uint.U256)
+    Deletion(uint.U256)
+    Store(Slot, Option<uint.U256>)
+    Transient(Slot, Option<uint.U256>)
+    AccountAccess(uint.U256)
+    SlotAccess(Slot)
+}
+
+pub struct Delta {
+    priv undo: Vec<Undo> = []
+    priv depth: u64 = 0
+    priv balances: Map<uint.U256, uint.U256> = []
+    priv nonces: Map<uint.U256, u64> = []
+    priv code: Map<uint.U256, Vec<u8>> = []
+    priv created: Set<uint.U256> = []
+    priv deleted: Set<uint.U256> = []
+    priv storage: Map<Slot, uint.U256> = []
+    priv transient: Map<Slot, uint.U256> = []
+    priv accounts: Set<uint.U256> = []
+    priv slots: Set<Slot> = []
+    priv logs: Vec<Log> = []
+    priv refund: i64 = 0
+}
+
+pub fn Delta.new() -> Delta { Delta {} }
+
+pub linear struct JournalCheckpoint {
+    priv depth: u64
+    priv cursor: u64
+    priv log_count: u64
+    priv refund: i64
+}
+
+pub fn begin(mut d: Delta) -> JournalCheckpoint {
+    d.depth += 1
+    JournalCheckpoint { depth: d.depth, cursor: d.undo.len(), log_count: d.logs.len(), refund: d.refund }
+}
+
+/// A static call may warm accounts and slots. Inspect the rest before rollback can erase it.
+pub fn wrote(d: Delta, checkpoint: JournalCheckpoint) -> bool {
+    if d.logs.len() != checkpoint.log_count || d.refund != checkpoint.refund { return true }
+    for i in checkpoint.cursor..d.undo.len() {
+        match d.undo[i] {
+            .AccountAccess(_) | .SlotAccess(_) => {},
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Successful children keep their undo entries until the outermost frame closes.
+pub fn commit(mut d: Delta, move checkpoint: JournalCheckpoint) {
+    let JournalCheckpoint { depth, .. } = move checkpoint
+    assert depth == d.depth
+    d.depth -= 1
+    if d.depth == 0 { d.undo.clear() }
+}
+
+priv fn restore<K: Eq + std.Hash + Copy, V: Copy>(mut map: Map<K, V>, key: K, old: Option<V>) {
+    if old is .Some(v) { map.insert(key.clone(), v.clone()) } else { let _ = map.remove(key) }
+}
+
+pub fn revert(mut d: Delta, move checkpoint: JournalCheckpoint) {
+    let JournalCheckpoint { depth, cursor, log_count, refund } = move checkpoint
+    assert depth == d.depth
+    d.depth -= 1
+    d.logs.truncate(log_count)
+    d.refund = refund
+    while d.undo.len() > cursor {
+        let i = d.undo.len() - 1
+        match d.undo[i] {
+            .Balance(k, v) => restore(mut d.balances, k, v),
+            .Nonce(k, v) => restore(mut d.nonces, k, v),
+            .Creation(k) => { let _ = d.created.remove(k) },
+            .Deletion(k) => { let _ = d.deleted.remove(k) },
+            .Deploy(k) => { let _ = d.code.remove(k) },
+            .Store(k, v) => restore(mut d.storage, k, v),
+            .Transient(k, v) => restore(mut d.transient, k, v),
+            .AccountAccess(k) => { let _ = d.accounts.remove(k) },
+            .SlotAccess(k) => { let _ = d.slots.remove(k) },
+        }
+        d.undo.truncate(i)
+    }
+}
+
+pub fn Delta.balance(mut d: Delta, k: uint.U256, value: uint.U256) {
+    d.undo.push(.Balance(k, d.balances.lookup(k)))
+    d.balances.insert(k, value)
+}
+
+pub fn Delta.nonce(mut d: Delta, k: uint.U256, value: u64) {
+    d.undo.push(.Nonce(k, d.nonces.lookup(k)))
+    d.nonces.insert(k, value)
+}
+
+pub fn Delta.create(mut d: Delta, k: uint.U256) {
+    if d.created.insert(k) { d.undo.push(.Creation(k)) }
+    d.nonce(k, 1)
+}
+
+pub fn Delta.schedule_deletion(mut d: Delta, k: uint.U256) {
+    if d.created.contains(k) && d.deleted.insert(k) { d.undo.push(.Deletion(k)) }
+}
+
+pub fn Delta.deploy(mut d: Delta, k: uint.U256, move code: Vec<u8>) {
+    d.undo.push(.Deploy(k))
+    d.code.insert(k, move code)
+}
+
+pub fn Delta.store(mut d: Delta, k: Slot, value: uint.U256, refund: i64) {
+    d.undo.push(.Store(k, d.storage.lookup(k)))
+    d.storage.insert(k, value)
+    d.refund += refund
+}
+
+pub fn Delta.tstore(mut d: Delta, k: Slot, value: uint.U256) {
+    d.undo.push(.Transient(k, d.transient.lookup(k)))
+    d.transient.insert(k, value)
+}
+
+pub fn Delta.emit_log(mut d: Delta, move entry: Log) { d.logs.push(move entry) }
+
+/// True on the first access in the current transaction and journal scope.
+pub fn Delta.touch(mut d: Delta, k: uint.U256) -> bool {
+    if !d.accounts.insert(k) { return false }
+    if d.depth > 0 { d.undo.push(.AccountAccess(k)) }
+    true
+}
+
+pub fn Delta.touch_slot(mut d: Delta, k: Slot) -> bool {
+    if !d.slots.insert(k) { return false }
+    d.undo.push(.SlotAccess(k))
+    true
+}
+
+/// Only persistent changes cross a transaction boundary.
+pub fn Delta.apply(d: Delta, mut world: World) {
+    assert d.depth == 0
+    d.balances.for_each { k, v => world.balances.insert(k, v) }
+    d.nonces.for_each { k, v => world.nonces.insert(k, v) }
+    d.code.for_each { k, v => world.code.insert(k, v.clone()) }
+    d.storage.for_each { k, v =>
+        if v.is_zero() { let _ = world.storage.remove(k) } else { world.storage.insert(k, v) }
+    }
+    if d.deleted.is_empty() { return }
+    for account in d.deleted.items_view() {
+        let _ = world.nonces.remove(account)
+        let _ = world.code.remove(account)
+        let _ = world.balances.remove(account)
+    }
+    let stale: Vec<Slot> = []
+    for slot in world.storage.keys_view() {
+        if d.deleted.contains(slot.account) { stale.push(slot) }
+    }
+    for slot in stale { let _ = world.storage.remove(slot) }
+}

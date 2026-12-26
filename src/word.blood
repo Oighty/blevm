@@ -1,0 +1,79 @@
+namespace blevm
+
+priv fn word(n: u64) -> uint.U256 { uint.U256.from_u64(n) }
+
+priv fn flag(value: bool) -> uint.U256 {
+    if value { uint.U256.ONE } else { uint.U256.ZERO }
+}
+
+priv fn address(value: uint.U256) -> uint.U256 { value.shl(96).shr(96) }
+
+priv fn magnitude(x: uint.U256) -> uint.U256 {
+    if x.bit(255) { x.wrapping_neg() } else { x }
+}
+
+priv fn signed_less(a: uint.U256, b: uint.U256) -> bool {
+    if a.bit(255) != b.bit(255) { a.bit(255) } else { a < b }
+}
+
+priv fn signed_div(a: uint.U256, b: uint.U256) -> uint.U256 {
+    let q = magnitude(a).div(magnitude(b)) ?? uint.U256.ZERO
+    if a.bit(255) != b.bit(255) { q.wrapping_neg() } else { q }
+}
+
+priv fn signed_mod(a: uint.U256, b: uint.U256) -> uint.U256 {
+    let r = magnitude(a).rem(magnitude(b)) ?? uint.U256.ZERO
+    if a.bit(255) { r.wrapping_neg() } else { r }
+}
+
+priv fn sar(x: uint.U256, shift: u64) -> uint.U256 {
+    if x.bit(255) { x.bit_not().shr(shift).bit_not() } else { x.shr(shift) }
+}
+
+priv fn sign_extend(index: uint.U256, x: uint.U256) -> uint.U256 {
+    if index >= word(31) { return x }
+    let shift = (31 - index.low_u64()) * 8
+    sar(x.shl(shift), shift)
+}
+
+priv fn exp(base: uint.U256, power: uint.U256) -> uint.U256 {
+    let factor = base
+    let result = uint.U256.ONE
+    for i in 0..power.bit_len() {
+        if power.bit(i) { result = result.wrapping_mul(factor) }
+        factor = factor.wrapping_mul(factor)
+    }
+    result
+}
+
+priv fn modular(op: u8, a: uint.U256, b: uint.U256, modulus: uint.U256) -> uint.U256 {
+    let wide = if op == 0x08 { a.to_u512().wrapping_add(b.to_u512()) } else { a.mul_wide(b) }
+    (wide.rem(modulus.to_u512()) ?? uint.U512.ZERO).low_u256()
+}
+
+priv fn binary(op: u8, a: uint.U256, b: uint.U256) -> uint.U256 fails { Fault } {
+    match op {
+        0x01 => a.wrapping_add(b),
+        0x02 => a.wrapping_mul(b),
+        0x03 => a.wrapping_sub(b),
+        0x04 => a.div(b) ?? uint.U256.ZERO,
+        0x05 => signed_div(a, b),
+        0x06 => a.rem(b) ?? uint.U256.ZERO,
+        0x07 => signed_mod(a, b),
+        0x0a => exp(a, b),
+        0x0b => sign_extend(a, b),
+        0x10 => flag(a < b),
+        0x11 => flag(a > b),
+        0x12 => flag(signed_less(a, b)),
+        0x13 => flag(signed_less(b, a)),
+        0x14 => flag(a == b),
+        0x16 => a.bit_and(b),
+        0x17 => a.bit_or(b),
+        0x18 => a.bit_xor(b),
+        0x1a => if a < word(32) { uint.U256.from_u8(b.to_be_bytes()[a.low_u64()]) } else { uint.U256.ZERO },
+        0x1b => b.shl(a.to_u64_saturating()),
+        0x1c => b.shr(a.to_u64_saturating()),
+        0x1d => sar(b, a.to_u64_saturating()),
+        _ => fail .InvalidOpcode(op),
+    }
+}

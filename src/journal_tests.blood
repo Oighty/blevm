@@ -1,0 +1,32 @@
+namespace blevm
+
+test "committing a child preserves the parent's undo history" {
+    let db = journal.World {}
+    db.balances.insert(word(1), word(9))
+    provide { InMemory(db) } {
+        let d = journal.Delta.new()
+        let outer = journal.begin(mut d)
+        let inner = journal.begin(mut d)
+        assert transfer(mut d, word(1), word(2), word(3))
+        journal.commit(mut d, move inner)
+        assert balance(d, word(1)) == word(6)
+        journal.revert(mut d, move outer)
+        assert d.balances.is_empty()
+    }
+}
+
+test "a transient write followed by an erasing write is still a static violation" {
+    let d = journal.Delta.new()
+    let slot = journal.Slot { account: word(16), key: word(1) }
+    let mark = journal.begin(mut d)
+    let _ = d.touch_slot(slot)
+    assert !journal.wrote(d, mark)
+    d.tstore(slot, word(1))
+    d.tstore(slot, word(0))
+    let trace = Trace {}
+    provide { Recording } {
+        Tracer.finished(mut trace, 1, .Revert, true, d, mark)
+    }
+    journal.revert(mut d, move mark)
+    assert trace.static_violation && d.transient.is_empty()
+}

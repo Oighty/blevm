@@ -1,0 +1,130 @@
+namespace blevm
+
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    Underflow
+    Overflow
+    OutOfGas
+    InvalidOpcode(u8)
+    BadJump
+    ReturnDataBounds
+    WriteProtected
+    Injected
+    InvalidCode
+}
+
+@derive(Copy, Eq, Show)
+pub enum Exit { Success, Revert, Exception(Fault) }
+
+priv fn next_height(height: u64, taken: u64, added: u64) -> u64 fails { Fault }
+    requires height <= 1024
+    ensures { h => h <= 1024 }
+{
+    if taken > height { fail .Underflow }
+    if added > 1024 - (height - taken) { fail .Overflow }
+    height - taken + added
+}
+
+pub struct Stack { priv items: Vec<uint.U256> = [] }
+
+pub fn Stack.push(mut s: Stack, x: uint.U256) fails { Fault } {
+    let _ = next_height(s.items.len(), 0, 1)?
+    s.items.push(x)
+}
+
+pub fn Stack.pop(mut s: Stack) -> uint.U256 fails { Fault } {
+    let i = next_height(s.items.len(), 1, 0)?
+    let x = s.items[i]
+    s.items.truncate(i)
+    x
+}
+
+pub fn Stack.shuffle(mut s: Stack, op: u8) fails { Fault } requires op >= 0x80 && op <= 0x9f {
+    if op < 0x90 {
+        let i = next_height(s.items.len(), op.to_u64() - 0x7f, 0)?
+        let x = s.items[i]
+        s.push(x)?
+    } else {
+        let i = next_height(s.items.len(), op.to_u64() - 0x8e, 0)?
+        let top = s.items.len() - 1
+        s.items.swap(i, top)
+    }
+}
+
+pub struct Env {
+    pub origin: uint.U256 = uint.U256.ZERO
+    pub gas_price: uint.U256 = uint.U256.ZERO
+    pub coinbase: uint.U256 = uint.U256.ZERO
+    pub timestamp: u64 = 0
+    pub number: u64 = 0
+    pub prev_randao: uint.U256 = uint.U256.ZERO
+    pub gas_limit: u64 = 30_000_000
+    pub chain_id: uint.U256 = uint.U256.ONE
+    pub base_fee: uint.U256 = uint.U256.ZERO
+    pub blob_hashes: Vec<uint.U256> = []
+    pub blob_base_fee: uint.U256 = uint.U256.ZERO
+}
+
+pub struct Message {
+    pub account: uint.U256
+    pub caller: uint.U256 = uint.U256.ZERO
+    pub value: uint.U256 = uint.U256.ZERO
+    pub read_only: bool = false
+}
+
+@derive(Copy)
+priv struct Area { start: u64 = 0, size: u64 = 0 }
+
+priv struct Frame {
+    msg: Message
+    gas: u64
+    code: Vec<u8>
+    jumps: Vec<bool>
+    input: Vec<u8>
+    pc: u64 = 0
+    stack: Stack = Stack {}
+    memory: Vec<u8> = []
+    last: Vec<u8> = []
+    output: Vec<u8> = []
+    halt: Exit = Exit.Success
+    destination: Area = Area {}
+    payment: uint.U256 = uint.U256.ZERO
+    creating: bool = false
+}
+
+priv fn frame(move msg: Message, gas: u64, move code: Vec<u8>, move input: Vec<u8>) -> Frame {
+    let jumps = Vec.filled<bool>(code.len(), false)
+    let pc: u64 = 0
+    while pc < code.len() {
+        let op = code[pc]
+        jumps[pc] = op == 0x5b
+        pc += 1
+        if op >= 0x60 && op <= 0x7f { pc += op.to_u64() - 0x5f }
+    }
+    Frame { msg, gas, code, jumps, input }
+}
+
+priv fn remaining(gas: u64, cost: u64) -> u64 fails { Fault }
+    ensures { left => left <= gas && gas - left == cost }
+{
+    if gas < cost { fail .OutOfGas }
+    gas - cost
+}
+
+priv fn spend(mut f: Frame, cost: u64) fails { Fault } {
+    f.gas = remaining(f.gas, cost)?
+}
+
+priv fn forwarded(gas: u64, requested: u64) -> u64
+    ensures { sent => sent <= requested && sent <= gas - gas / 64 }
+{
+    std.num.min(requested, gas - gas / 64)
+}
+
+priv fn writable(msg: Message) fails { Fault } {
+    if msg.read_only { fail .WriteProtected }
+}
+
+priv fn access(mut d: journal.Delta, account: uint.U256) -> u64 {
+    if d.touch(account) { 2600 } else { 100 }
+}
